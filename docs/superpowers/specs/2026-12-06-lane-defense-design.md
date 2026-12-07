@@ -41,8 +41,9 @@ All numbers are starting tunables loaded from a JSON `MatchConfig`, never hard-c
 
 - Sim tick $\Delta t = 50$ ms (20 Hz). Commanders decide every $k = 10$ ticks (0.5 s).
 - Match length $T = 300$ s → 600 decisions per side. Headless runs are not real-time capped.
-- Determinism: the full match is a function of `(seed, defender actions, attacker actions)`.
-  A replay is exactly that tuple.
+- Determinism: v1 rules contain no randomness, so the full match is a function of
+  `(defender actions, attacker actions)`. A replay is exactly that pair. All simulation
+  quantities are integers (milli-columns, milli-credits, ticks).
 
 ### Tick phase order (fixed)
 
@@ -124,7 +125,7 @@ created only when launched with `--port=`).
 ### `Rules/` — pure C# engine (own `.csproj`, no Godot references)
 
 - `MatchConfig`: roster stats, economy, board size, timing; loaded from JSON.
-- `MatchState`: board, towers, units, banks, base HP, tick, seeded RNG.
+- `MatchState`: board, towers, units, banks, base HP, tick.
 - `Step(state, defenderAction?, attackerAction?) -> StepResult { events, done, winner }` —
   mutates `state` in place following the §1 phase order.
 - `ActionMask(state, side)` and `Observe(state, side)` — the RL contract is defined and tested
@@ -149,9 +150,9 @@ created only when launched with `--port=`).
 
 ### RL contract (per side)
 
-- **Observation:** grid tensor $[F_\text{side}, L, C]$ — per-cell tower type one-hot + HP
+- **Observation:** grid tensor $[F, L, C]$, $F = 12$, same layout for both sides — per-cell tower type one-hot + HP
   fraction; per-cell unit counts by type + summed HP fraction (units binned to cells by $x$) —
-  plus a scalar vector: both banks, own income rate, base HP fraction, $t/T$. Full
+  plus a side-relative scalar vector (own values first): both banks, own income rate, base HP fraction, $t/T$. Full
   observability in v1.
 - **Action:** single flat discrete index with a validity mask.
   - Defender: noop + build(type ∈ 5, lane, col) + sell(lane, col):
@@ -176,7 +177,7 @@ created only when launched with `--port=`).
   sapper contact damage, swarm spawn stagger, targeting order, breach + bounty, economy accrual,
   sell refund, phase ordering.
 - Property tests (FsCheck):
-  - Determinism: identical `(seed, action streams)` ⇒ identical final state hash.
+  - Determinism: identical action streams ⇒ identical final state hash.
   - Bank conservation: Δbank = income − spend + refunds + bounties.
   - Mask soundness: every unmasked action is accepted by `Step`; every masked one is rejected.
 - Golden replays: a few hand-scripted matches with asserted winners and end states, to catch
