@@ -8,7 +8,7 @@ A personal ML learning and practice repository. Projects here explore ML techniq
 
 Single top-level directory intentionally keeps one shared PyTorch installation across all projects.
 
-### Active Project: `time_series/` — Kaggle Store Sales Forecasting
+### Active Project: `kaggle_comps/time_series/` — Kaggle Store Sales Forecasting
 
 See [`docs/store_sales_project.md`](docs/store_sales_project.md) for the full project reference: dataset API, feature flags, model lineup, MLflow setup, and run commands.
 

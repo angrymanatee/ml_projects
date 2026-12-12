@@ -19,7 +19,7 @@ Files: `train.csv`, `test.csv`, `stores.csv`, `oil.csv`, `holidays_events.csv`,
 
 ## Dataset: `StoreData`
 
-`time_series/store_sales.py::StoreData` — PyTorch `Dataset` that loads all CSVs,
+`kaggle_comps/time_series/store_sales/data.py::StoreData` — PyTorch `Dataset` that loads all CSVs,
 builds a `[T, 54, 33]` sales tensor, and yields sliding-window `(input, target)` pairs.
 
 **Default window:** 60 days in (`window_lags`), 16 days out (`output_lags`).
@@ -71,7 +71,7 @@ Key hyperparameters: `d_model`, `nhead`, `num_layers`, `dim_feedforward`, `pooli
 One global LightGBM model over all 54×33 series and all horizon steps at once
 (horizon-as-feature, direct multi-horizon — no autoregression, no per-horizon
 models). Trained on `log1p(sales)` with L2, which is exactly RMSLE; predictions
-are `expm1`'d and clipped at 0. Features come from `time_series/store_sales/tabular.py`:
+are `expm1`'d and clipped at 0. Features come from `kaggle_comps/time_series/store_sales/tabular.py`:
 historical lag/rolling features computed **as-of each row's origin** (never seeing
 the target day), known-future calendar/promotion/holiday features as-of the target
 day, and static store/family categoricals (native LightGBM categorical handling).
@@ -80,14 +80,14 @@ Known-future promotions come from `train` for observed target dates and from
 forecasts use the real future promotion calendar rather than a missing value.
 `LGBMParams.objective` defaults to `"regression"`; set it to `"tweedie"` for the
 Tweedie challenger with no other code change. Import `LightGBMForecaster`/`LGBMParams`
-from `time_series.store_sales.lgbm` (not the package root — that keeps `lightgbm`
+from `kaggle_comps.time_series.store_sales.lgbm` (not the package root — that keeps `lightgbm`
 out of the torch-only import path).
 
 ---
 
 ## Backtest Harness
 
-`time_series/store_sales/backtest.py` — model-agnostic rolling-origin
+`kaggle_comps/time_series/store_sales/backtest.py` — model-agnostic rolling-origin
 (sliding-window) evaluation. `n_folds` disjoint `horizon`-day test blocks march
 backward from the end of the series, each with an expanding training window that
 ends the day before its block. Any model implementing the `Forecaster` protocol
@@ -104,7 +104,7 @@ active run.
 
 ## Hyperparameter Tuning
 
-`time_series/tune_store_sales_encoder_only.py` — Optuna search over `lr`, `d_model`
+`kaggle_comps/time_series/tune_store_sales_encoder_only.py` — Optuna search over `lr`, `d_model`
 (via `d_model_per_head`), `num_layers`, `dim_feedforward`. Each trial is a nested MLflow
 run under a single parent study run.
 
@@ -126,23 +126,23 @@ see `scripts/start_mlflow.sh` (override with the `MLFLOW_DIR` env var). Each run
 
 ```bash
 # Baseline
-uv run python -m time_series.main_store_sales_baseline
+uv run python -m kaggle_comps.time_series.main_store_sales_baseline
 
 # Encoder-only (defaults)
-uv run python -m time_series.main_store_sales_encoder_only
+uv run python -m kaggle_comps.time_series.main_store_sales_encoder_only
 
 # Encoder-only with extra features
-uv run python -m time_series.main_store_sales_encoder_only \
+uv run python -m kaggle_comps.time_series.main_store_sales_encoder_only \
   --epochs 200 --lr 1.75e-3 --d-model 64 --num-layers 2 \
   --oil --onpromotion \
   --store-features city state type \
   --holiday-features national_holiday regional_holiday
 
 # Hyperparameter search
-uv run python -m time_series.tune_store_sales_encoder_only --n-trials 40 --epochs-per-trial 30
+uv run python -m kaggle_comps.time_series.tune_store_sales_encoder_only --n-trials 40 --epochs-per-trial 30
 
 # LightGBM ceiling (runs locally, CPU, minutes)
-uv run python -m time_series.main_store_sales_lgbm --n-folds 5 --horizon 16
+uv run python -m kaggle_comps.time_series.main_store_sales_lgbm --n-folds 5 --horizon 16
 ```
 
 ---
@@ -181,7 +181,7 @@ See [RunPod deployment design](superpowers/specs/2026-07-05-runpod-deployment-de
 
 ```bash
 uv run python -m remote run --dataset store-sales-time-series-forecasting \
-  -- python -m time_series.main_store_sales_encoder_only --epochs 200
+  -- python -m kaggle_comps.time_series.main_store_sales_encoder_only --epochs 200
 ```
 
 ### Manual workflow (fine-grained control)
@@ -199,7 +199,7 @@ uv run python -m remote env setup $POD_ID
 uv run python -m remote env mlflow-start $POD_ID
 
 # 4. Train
-uv run python -m remote train $POD_ID -- python -m time_series.main_store_sales_encoder_only --epochs 200
+uv run python -m remote train $POD_ID -- python -m kaggle_comps.time_series.main_store_sales_encoder_only --epochs 200
 
 # 5. Pull results
 uv run python -m remote sync pull $POD_ID
@@ -218,7 +218,7 @@ MLFLOW_POD=$(uv run python -m remote sweep create-mlflow-pod)
 uv run python -m remote sweep run \
   --mlflow-pod $MLFLOW_POD --n-pods 4 \
   --dataset store-sales-time-series-forecasting \
-  -- python -m time_series.tune_store_sales_encoder_only --n-trials 20 --epochs-per-trial 30
+  -- python -m kaggle_comps.time_series.tune_store_sales_encoder_only --n-trials 20 --epochs-per-trial 30
 
 # 3. Pull results and tear down
 uv run python -m remote sweep pull $MLFLOW_POD

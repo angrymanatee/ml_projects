@@ -41,7 +41,7 @@ def test_push_code_calls_rsync(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.chdir(tmp_path)
-    (tmp_path / "time_series").mkdir()
+    (tmp_path / "kaggle_comps").mkdir()
     (tmp_path / "common").mkdir()
     (tmp_path / "remote").mkdir()
     (tmp_path / "pyproject.toml").write_text("[project]")
@@ -61,7 +61,7 @@ def test_push_code_includes_port_in_ssh_opts(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.chdir(tmp_path)
-    (tmp_path / "time_series").mkdir()
+    (tmp_path / "kaggle_comps").mkdir()
 
     with patch("subprocess.run", return_value=_ok()) as mock_run:
         push_code(target, config)

@@ -8,7 +8,7 @@ from pathlib import Path
 from remote.config import RunPodConfig
 from remote.ssh import SSHTarget, run_remote
 
-_SOURCE_DIRS = ["time_series", "common", "rl_godot"]
+_SOURCE_DIRS = ["kaggle_comps", "common", "rl_godot"]
 _SOURCE_FILES = ["pyproject.toml"]
 _RSYNC_BASE_OPTS = ["-avz", "--delete"]
 _CODE_EXCLUDE_OPTS = ["--exclude=__pycache__/", "--exclude=*.pyc", "--exclude=.venv/"]
@@ -47,7 +47,7 @@ def _run_rsync(
 def push_code(target: SSHTarget, config: RunPodConfig) -> None:
     """Rsync source code to the remote pod.
 
-    Syncs time_series/, common/, pyproject.toml.
+    Syncs kaggle_comps/, common/, rl_godot/, pyproject.toml.
     Skips: data/, mlruns/, .venv/, __pycache__/, .git/.
     """
     run_remote(

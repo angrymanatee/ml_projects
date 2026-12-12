@@ -54,9 +54,9 @@ Options for collapsing `[batch, window_lags, d_model]` → `[batch, d_model]`:
 
 Goal: tune architecture on the full feature set (oil, onpromotion, store metadata,
 holidays all enabled), then use the winning architecture for a feature ablation study.
-Scripts: `time_series/tune_store_sales_encoder_only.py` (arch search),
-`time_series/tune_store_sales_robustness.py` (this check),
-`time_series/tune_store_sales_features.py` (ablation, not yet rerun — see bug below).
+Scripts: `kaggle_comps/time_series/tune_store_sales_encoder_only.py` (arch search),
+`kaggle_comps/time_series/tune_store_sales_robustness.py` (this check),
+`kaggle_comps/time_series/tune_store_sales_features.py` (ablation, not yet rerun — see bug below).
 
 ### Bug: `optuna.samplers.GridSampler` silently ignores repeats
 
@@ -136,7 +136,7 @@ Added `--candidate-keys` to `tune_store_sales_robustness.py` to bypass diversity
 candidate selection and evaluate specific architectures directly, e.g.:
 
 ```bash
-uv run python -m time_series.tune_store_sales_robustness \
+uv run python -m kaggle_comps.time_series.tune_store_sales_robustness \
     --parent-run-name store_sales_allfeatures_tune \
     --candidate-keys 64:3:64 64:2:512 \
     --epochs 300 --n-repeats 3 \
