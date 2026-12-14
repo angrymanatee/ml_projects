@@ -57,6 +57,7 @@ class FraudData:
         if download:
             download_competition(COMPETITION_NAME, self.data_dir)
         self.train_data = self._cleanup_data(pd.read_csv(self.data_dir / "train.csv"))
+        self.train_data[OUTPUT_COL] = self.train_data[OUTPUT_COL].astype(bool)
         self.test_data = self._cleanup_data(pd.read_csv(self.data_dir / "test.csv"))
         self.sample_submission = self._cleanup_data(
             pd.read_csv(self.data_dir / "sample_submission.csv")
@@ -65,7 +66,7 @@ class FraudData:
     @staticmethod
     def _cleanup_data(data_df: pd.DataFrame) -> pd.DataFrame:
         data_df = data_df.set_index("id")
-        bool_cols = data_df.columns.intersection(BOOLEAN_COLS + [OUTPUT_COL])
+        bool_cols = data_df.columns.intersection(BOOLEAN_COLS)
         if not bool_cols.empty:
             data_df[bool_cols] = data_df[bool_cols].astype(bool)
         return data_df
@@ -84,6 +85,8 @@ def preprocess_model(cols: list[str] = INPUT_COLS) -> ColumnTransformer:
             ("categorical", OneHotEncoder(handle_unknown="ignore"), cat_cols)
         )
     if bool_cols := [col for col in cols if col in BOOLEAN_COLS]:
-        trans_stages.append(("bool", FunctionTransformer(), bool_cols))
+        trans_stages.append(
+            ("bool", FunctionTransformer(feature_names_out="one-to-one"), bool_cols)
+        )
     preprocessor = ColumnTransformer(trans_stages, remainder="drop")
     return preprocessor
