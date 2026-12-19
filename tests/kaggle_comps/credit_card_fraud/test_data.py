@@ -61,6 +61,11 @@ class TestFraudData:
             assert all(frame[col].dtype == bool for col in BOOLEAN_COLS)
         assert loaded.train_data["used_vpn"].tolist() == [True, False] * (NUM_ROWS // 2)
 
+    def test_categorical_columns_cast_to_category(self, data_dir: Path) -> None:
+        loaded = FraudData(data_dir=data_dir)
+        for frame in (loaded.train_data, loaded.test_data):
+            assert all(frame[col].dtype == "category" for col in CATEGORICAL_COLS)
+
     def test_train_target_cast_to_bool(self, data_dir: Path) -> None:
         loaded = FraudData(data_dir=data_dir)
         assert loaded.train_data[OUTPUT_COL].dtype == bool

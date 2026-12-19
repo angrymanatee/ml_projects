@@ -69,6 +69,9 @@ class FraudData:
         bool_cols = data_df.columns.intersection(BOOLEAN_COLS)
         if not bool_cols.empty:
             data_df[bool_cols] = data_df[bool_cols].astype(bool)
+        cat_cols = data_df.columns.intersection(CATEGORICAL_COLS)
+        if not cat_cols.empty:
+            data_df[cat_cols] = data_df[cat_cols].astype("category")
         return data_df
 
 
