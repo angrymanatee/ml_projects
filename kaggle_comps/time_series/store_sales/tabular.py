@@ -268,7 +268,7 @@ def build_training_frame(
     # horizon_step days is an observed date (otherwise no lag/rolling feature
     # exists for that origin). Built vectorized: at full scale this table has
     # ~n_train_dates * horizon rows before the store/family cross.
-    target_repeated = np.repeat(train_dates.values, config.horizon)
+    target_repeated = np.repeat(train_dates.to_numpy(), config.horizon)
     steps = np.tile(np.arange(1, config.horizon + 1), len(train_dates))
     origin = target_repeated - steps * np.timedelta64(1, "D")
     keep = np.isin(origin, dates.values)

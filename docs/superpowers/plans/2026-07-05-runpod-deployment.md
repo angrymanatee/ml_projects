@@ -70,7 +70,9 @@ import pytest
 from remote.config import RunPodConfig, load_config
 
 
-def test_load_config_reads_api_key_from_env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_load_config_reads_api_key_from_env(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     monkeypatch.setenv("RUNPOD_API_KEY", "test_key_abc")
     config_file = tmp_path / "runpod_config.yaml"
     config_file.write_text("gpu_type: 'NVIDIA A100'\ngpu_count: 2\n")
@@ -80,7 +82,9 @@ def test_load_config_reads_api_key_from_env(tmp_path: Path, monkeypatch: pytest.
     assert config.gpu_count == 2
 
 
-def test_load_config_uses_defaults_when_no_yaml(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_load_config_uses_defaults_when_no_yaml(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     monkeypatch.setenv("RUNPOD_API_KEY", "test_key")
     config = load_config(tmp_path / "nonexistent.yaml")
     assert config.on_complete == "terminate"
@@ -89,16 +93,22 @@ def test_load_config_uses_defaults_when_no_yaml(tmp_path: Path, monkeypatch: pyt
     assert config.gpu_count == 1
 
 
-def test_load_config_fails_without_api_key(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_load_config_fails_without_api_key(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     monkeypatch.delenv("RUNPOD_API_KEY", raising=False)
     with pytest.raises(RuntimeError, match="RUNPOD_API_KEY"):
         load_config(tmp_path / "config.yaml")
 
 
-def test_load_config_overrides_defaults(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_load_config_overrides_defaults(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     monkeypatch.setenv("RUNPOD_API_KEY", "key")
     config_file = tmp_path / "config.yaml"
-    config_file.write_text("on_complete: stop\nmlflow_port: 5001\ndefault_datasets:\n  - store-sales\n")
+    config_file.write_text(
+        "on_complete: stop\nmlflow_port: 5001\ndefault_datasets:\n  - store-sales\n"
+    )
     config = load_config(config_file)
     assert config.on_complete == "stop"
     assert config.mlflow_port == 5001
@@ -368,8 +378,10 @@ def test_wait_for_ssh_succeeds_immediately(target: SSHTarget) -> None:
 
 
 def test_wait_for_ssh_retries_until_timeout(target: SSHTarget) -> None:
-    with patch("remote.ssh.run_remote", return_value=_failure()), \
-         patch("remote.ssh.time.sleep"):
+    with (
+        patch("remote.ssh.run_remote", return_value=_failure()),
+        patch("remote.ssh.time.sleep"),
+    ):
         with pytest.raises(TimeoutError):
             wait_for_ssh(target, timeout=5)
 ```
@@ -402,9 +414,12 @@ class SSHTarget:
     @property
     def ssh_opts(self) -> list[str]:
         return [
-            "-p", str(self.port),
-            "-o", "StrictHostKeyChecking=no",
-            "-o", "ConnectTimeout=30",
+            "-p",
+            str(self.port),
+            "-o",
+            "StrictHostKeyChecking=no",
+            "-o",
+            "ConnectTimeout=30",
         ]
 
     def ssh_destination(self) -> str:
@@ -466,7 +481,9 @@ def wait_for_ssh(target: SSHTarget, timeout: int = 120) -> None:
             return
         time.sleep(poll_interval)
         elapsed += poll_interval
-    raise TimeoutError(f"SSH not available on {target.host}:{target.port} after {timeout}s")
+    raise TimeoutError(
+        f"SSH not available on {target.host}:{target.port} after {timeout}s"
+    )
 ```
 
 - [ ] **Step 4: Run tests — verify they pass**
@@ -586,8 +603,7 @@ def test_wait_for_running_returns_ssh_target(config: RunPodConfig) -> None:
 
 def test_wait_for_running_polls_until_running(config: RunPodConfig) -> None:
     not_yet = {"id": "x", "desiredStatus": "CREATED", "runtime": {"ports": []}}
-    with patch("remote.pod.runpod_sdk") as mock_sdk, \
-         patch("remote.pod.time.sleep"):
+    with patch("remote.pod.runpod_sdk") as mock_sdk, patch("remote.pod.time.sleep"):
         mock_sdk.get_pod.side_effect = [not_yet, not_yet, _running_pod()]
         target = wait_for_running(config, "x")
     assert mock_sdk.get_pod.call_count == 3
@@ -596,8 +612,7 @@ def test_wait_for_running_polls_until_running(config: RunPodConfig) -> None:
 
 def test_wait_for_running_times_out(config: RunPodConfig) -> None:
     not_running = {"id": "x", "desiredStatus": "CREATED", "runtime": {"ports": []}}
-    with patch("remote.pod.runpod_sdk") as mock_sdk, \
-         patch("remote.pod.time.sleep"):
+    with patch("remote.pod.runpod_sdk") as mock_sdk, patch("remote.pod.time.sleep"):
         mock_sdk.get_pod.return_value = not_running
         with pytest.raises(TimeoutError):
             wait_for_running(config, "x", timeout=10)
@@ -703,7 +718,11 @@ def create_pod(config: RunPodConfig, *, name_suffix: str = "") -> str:
         RunPod pod ID string.
     """
     _init_sdk(config)
-    name = f"{config.pod_name_prefix}-{name_suffix}" if name_suffix else config.pod_name_prefix
+    name = (
+        f"{config.pod_name_prefix}-{name_suffix}"
+        if name_suffix
+        else config.pod_name_prefix
+    )
     pod = runpod_sdk.create_pod(
         name=name,
         image_name=config.docker_image,
@@ -770,7 +789,9 @@ def wait_for_running(
     elapsed = 0
     while elapsed < timeout:
         pod = runpod_sdk.get_pod(pod_id)
-        if pod.get("desiredStatus") == "RUNNING" and pod.get("runtime", {}).get("ports"):
+        if pod.get("desiredStatus") == "RUNNING" and pod.get("runtime", {}).get(
+            "ports"
+        ):
             return _extract_ssh_target(pod)
         time.sleep(_POLL_INTERVAL)
         elapsed += _POLL_INTERVAL
@@ -873,7 +894,10 @@ def _fail() -> MagicMock:
 
 
 def test_push_code_calls_rsync(
-    config: RunPodConfig, target: SSHTarget, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    config: RunPodConfig,
+    target: SSHTarget,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.chdir(tmp_path)
     (tmp_path / "time_series").mkdir()
@@ -890,7 +914,10 @@ def test_push_code_calls_rsync(
 
 
 def test_push_code_includes_port_in_ssh_opts(
-    config: RunPodConfig, target: SSHTarget, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    config: RunPodConfig,
+    target: SSHTarget,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.chdir(tmp_path)
     (tmp_path / "time_series").mkdir()
@@ -904,7 +931,10 @@ def test_push_code_includes_port_in_ssh_opts(
 
 
 def test_push_data_raises_for_missing_dataset(
-    config: RunPodConfig, target: SSHTarget, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    config: RunPodConfig,
+    target: SSHTarget,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.chdir(tmp_path)
     with pytest.raises(FileNotFoundError, match="nonexistent"):
@@ -912,7 +942,10 @@ def test_push_data_raises_for_missing_dataset(
 
 
 def test_push_data_calls_rsync(
-    config: RunPodConfig, target: SSHTarget, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    config: RunPodConfig,
+    target: SSHTarget,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.chdir(tmp_path)
     (tmp_path / "data" / "store-sales").mkdir(parents=True)
@@ -926,7 +959,10 @@ def test_push_data_calls_rsync(
 
 
 def test_push_data_rsync_failure_raises(
-    config: RunPodConfig, target: SSHTarget, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    config: RunPodConfig,
+    target: SSHTarget,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.chdir(tmp_path)
     (tmp_path / "data" / "store-sales").mkdir(parents=True)
@@ -936,7 +972,10 @@ def test_push_data_rsync_failure_raises(
 
 
 def test_pull_results_calls_rsync_from_remote(
-    config: RunPodConfig, target: SSHTarget, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    config: RunPodConfig,
+    target: SSHTarget,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.chdir(tmp_path)
     with patch("subprocess.run", return_value=_ok()) as mock_run:
@@ -949,7 +988,10 @@ def test_pull_results_calls_rsync_from_remote(
 
 
 def test_pull_results_creates_local_dir(
-    config: RunPodConfig, target: SSHTarget, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    config: RunPodConfig,
+    target: SSHTarget,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.chdir(tmp_path)
     with patch("subprocess.run", return_value=_ok()):
@@ -985,12 +1027,15 @@ def _ssh_opt(target: SSHTarget) -> str:
     return f"ssh -p {target.port} -o StrictHostKeyChecking=no -o ConnectTimeout=30"
 
 
-def _run_rsync(source: str, dest: str, target: SSHTarget, extra_opts: list[str] | None = None) -> None:
+def _run_rsync(
+    source: str, dest: str, target: SSHTarget, extra_opts: list[str] | None = None
+) -> None:
     cmd = [
         "rsync",
         *_RSYNC_BASE_OPTS,
         *(extra_opts or []),
-        "-e", _ssh_opt(target),
+        "-e",
+        _ssh_opt(target),
         source,
         dest,
     ]
@@ -1012,7 +1057,9 @@ def push_code(target: SSHTarget, config: RunPodConfig) -> None:
     remote_dest = f"{target.user}@{target.host}:{config.remote_project_dir}"
     for dir_name in _SOURCE_DIRS:
         if Path(dir_name).exists():
-            _run_rsync(f"{dir_name}/", f"{remote_dest}/{dir_name}/", target, _CODE_EXCLUDE_OPTS)
+            _run_rsync(
+                f"{dir_name}/", f"{remote_dest}/{dir_name}/", target, _CODE_EXCLUDE_OPTS
+            )
     for file_name in _SOURCE_FILES:
         if Path(file_name).exists():
             _run_rsync(file_name, f"{remote_dest}/{file_name}", target)
@@ -1113,28 +1160,38 @@ def _ok() -> MagicMock:
     return r
 
 
-def test_setup_environment_installs_deps(config: RunPodConfig, target: SSHTarget) -> None:
+def test_setup_environment_installs_deps(
+    config: RunPodConfig, target: SSHTarget
+) -> None:
     with patch("remote.environment.run_remote", return_value=_ok()) as mock_run:
         setup_environment(target, config)
     commands = [c[0][1] for c in mock_run.call_args_list]
-    assert any("pip install" in cmd for cmd in commands)  # matches "python -m pip install"
+    assert any(
+        "pip install" in cmd for cmd in commands
+    )  # matches "python -m pip install"
 
 
-def test_setup_environment_installs_mlflow(config: RunPodConfig, target: SSHTarget) -> None:
+def test_setup_environment_installs_mlflow(
+    config: RunPodConfig, target: SSHTarget
+) -> None:
     with patch("remote.environment.run_remote", return_value=_ok()) as mock_run:
         setup_environment(target, config)
     commands = [c[0][1] for c in mock_run.call_args_list]
     assert any("mlflow" in cmd for cmd in commands)
 
 
-def test_setup_environment_creates_dirs(config: RunPodConfig, target: SSHTarget) -> None:
+def test_setup_environment_creates_dirs(
+    config: RunPodConfig, target: SSHTarget
+) -> None:
     with patch("remote.environment.run_remote", return_value=_ok()) as mock_run:
         setup_environment(target, config)
     commands = [c[0][1] for c in mock_run.call_args_list]
     assert any("mkdir" in cmd for cmd in commands)
 
 
-def test_setup_environment_verifies_cuda(config: RunPodConfig, target: SSHTarget) -> None:
+def test_setup_environment_verifies_cuda(
+    config: RunPodConfig, target: SSHTarget
+) -> None:
     with patch("remote.environment.run_remote", return_value=_ok()) as mock_run:
         setup_environment(target, config)
     commands = [c[0][1] for c in mock_run.call_args_list]
@@ -1149,7 +1206,9 @@ def test_start_mlflow_launches_server(config: RunPodConfig, target: SSHTarget) -
     assert str(config.mlflow_port) in cmd
 
 
-def test_start_mlflow_runs_in_background(config: RunPodConfig, target: SSHTarget) -> None:
+def test_start_mlflow_runs_in_background(
+    config: RunPodConfig, target: SSHTarget
+) -> None:
     with patch("remote.environment.run_remote", return_value=_ok()) as mock_run:
         start_mlflow(target, config)
     cmd = mock_run.call_args[0][1]
@@ -1212,7 +1271,7 @@ def setup_environment(target: SSHTarget, config: RunPodConfig) -> None:
     )
     run_remote(
         target,
-        'python -c "import torch; assert torch.cuda.is_available(), \'CUDA not available on pod\'"',
+        "python -c \"import torch; assert torch.cuda.is_available(), 'CUDA not available on pod'\"",
     )
 
 
@@ -1293,6 +1352,7 @@ runner = CliRunner()
 
 # --- _normalize_train_command unit tests ---
 
+
 def test_normalize_strips_uv_run_prefix() -> None:
     result = _normalize_train_command(["uv", "run", "python", "-m", "app"])
     assert result == ["python", "-m", "app"]
@@ -1311,6 +1371,7 @@ def test_normalize_warns_on_uv_in_middle(capsys: pytest.CaptureFixture) -> None:
 
 
 # --- pod subcommands ---
+
 
 def test_pod_list(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("RUNPOD_API_KEY", "key")
@@ -1345,7 +1406,10 @@ def test_pod_terminate(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
 
 # --- sync subcommands ---
 
-def test_sync_push_data_missing_dataset_flag(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+
+def test_sync_push_data_missing_dataset_flag(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     monkeypatch.setenv("RUNPOD_API_KEY", "key")
     monkeypatch.chdir(tmp_path)
     result = runner.invoke(app, ["sync", "push-data", "abc123"])
@@ -1354,20 +1418,22 @@ def test_sync_push_data_missing_dataset_flag(tmp_path: Path, monkeypatch: pytest
 
 # --- run command ---
 
+
 def test_run_full_pipeline(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("RUNPOD_API_KEY", "key")
     monkeypatch.chdir(tmp_path)
 
-    with patch("remote.cli.create_pod", return_value="pod1") as mock_create, \
-         patch("remote.cli.wait_for_running") as mock_wait, \
-         patch("remote.cli.wait_for_ssh"), \
-         patch("remote.cli.push_code"), \
-         patch("remote.cli.setup_environment"), \
-         patch("remote.cli.start_mlflow"), \
-         patch("remote.cli.run_remote") as mock_train, \
-         patch("remote.cli.pull_results"), \
-         patch("remote.cli.terminate_pod") as mock_terminate:
-
+    with (
+        patch("remote.cli.create_pod", return_value="pod1") as mock_create,
+        patch("remote.cli.wait_for_running") as mock_wait,
+        patch("remote.cli.wait_for_ssh"),
+        patch("remote.cli.push_code"),
+        patch("remote.cli.setup_environment"),
+        patch("remote.cli.start_mlflow"),
+        patch("remote.cli.run_remote") as mock_train,
+        patch("remote.cli.pull_results"),
+        patch("remote.cli.terminate_pod") as mock_terminate,
+    ):
         mock_wait.return_value = MagicMock(host="1.2.3.4", port=22345, user="root")
         result = runner.invoke(app, ["run", "python", "-m", "app"])
 
@@ -1376,19 +1442,22 @@ def test_run_full_pipeline(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> N
     mock_terminate.assert_called_once()
 
 
-def test_run_leaves_pod_running_on_failure(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_run_leaves_pod_running_on_failure(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     monkeypatch.setenv("RUNPOD_API_KEY", "key")
     monkeypatch.chdir(tmp_path)
 
-    with patch("remote.cli.create_pod", return_value="pod1"), \
-         patch("remote.cli.wait_for_running") as mock_wait, \
-         patch("remote.cli.wait_for_ssh"), \
-         patch("remote.cli.push_code"), \
-         patch("remote.cli.setup_environment"), \
-         patch("remote.cli.start_mlflow"), \
-         patch("remote.cli.run_remote", side_effect=RuntimeError("SSH failed")), \
-         patch("remote.cli.terminate_pod") as mock_terminate:
-
+    with (
+        patch("remote.cli.create_pod", return_value="pod1"),
+        patch("remote.cli.wait_for_running") as mock_wait,
+        patch("remote.cli.wait_for_ssh"),
+        patch("remote.cli.push_code"),
+        patch("remote.cli.setup_environment"),
+        patch("remote.cli.start_mlflow"),
+        patch("remote.cli.run_remote", side_effect=RuntimeError("SSH failed")),
+        patch("remote.cli.terminate_pod") as mock_terminate,
+    ):
         mock_wait.return_value = MagicMock(host="1.2.3.4", port=22345, user="root")
         result = runner.invoke(app, ["run", "python", "-m", "app"])
 
@@ -1416,7 +1485,12 @@ from typing import Optional
 import typer
 
 from remote.config import RunPodConfig, load_config
-from remote.environment import mlflow_proxy_url, setup_environment, start_mlflow, stop_mlflow
+from remote.environment import (
+    mlflow_proxy_url,
+    setup_environment,
+    start_mlflow,
+    stop_mlflow,
+)
 from remote.pod import (
     PodInfo,
     create_mlflow_pod,
@@ -1431,7 +1505,9 @@ from remote.pod import (
 from remote.ssh import SSHTarget, run_remote, wait_for_ssh
 from remote.sync import pull_results, push_code, push_data
 
-app = typer.Typer(name="remote", help="Remote GPU training on RunPod", no_args_is_help=True)
+app = typer.Typer(
+    name="remote", help="Remote GPU training on RunPod", no_args_is_help=True
+)
 pod_app = typer.Typer(help="Pod lifecycle", no_args_is_help=True)
 sync_app = typer.Typer(help="Code and data sync", no_args_is_help=True)
 env_app = typer.Typer(help="Remote environment", no_args_is_help=True)
@@ -1441,7 +1517,9 @@ app.add_typer(sync_app, name="sync")
 app.add_typer(env_app, name="env")
 app.add_typer(sweep_app, name="sweep")
 
-_CONFIG_OPTION = typer.Option(Path("runpod_config.yaml"), "--config", help="Path to config YAML")
+_CONFIG_OPTION = typer.Option(
+    Path("runpod_config.yaml"), "--config", help="Path to config YAML"
+)
 
 
 def _normalize_train_command(command: list[str]) -> list[str]:
@@ -1469,6 +1547,7 @@ def _apply_on_complete(config: RunPodConfig, pod_id: str) -> None:
 
 
 # ── Pod commands ──────────────────────────────────────────────────────────────
+
 
 @pod_app.command("create")
 def pod_create(
@@ -1524,6 +1603,7 @@ def pod_terminate(pod_id: str, config_path: Path = _CONFIG_OPTION) -> None:
 
 # ── Sync commands ─────────────────────────────────────────────────────────────
 
+
 @sync_app.command("push-code")
 def sync_push_code(pod_id: str, config_path: Path = _CONFIG_OPTION) -> None:
     """Rsync source code to the pod."""
@@ -1536,7 +1616,9 @@ def sync_push_code(pod_id: str, config_path: Path = _CONFIG_OPTION) -> None:
 @sync_app.command("push-data")
 def sync_push_data(
     pod_id: str,
-    dataset: str = typer.Option(..., "--dataset", help="Dataset subdirectory name under data/"),
+    dataset: str = typer.Option(
+        ..., "--dataset", help="Dataset subdirectory name under data/"
+    ),
     config_path: Path = _CONFIG_OPTION,
 ) -> None:
     """Rsync a local data/<dataset>/ directory to the pod."""
@@ -1556,6 +1638,7 @@ def sync_pull(pod_id: str, config_path: Path = _CONFIG_OPTION) -> None:
 
 
 # ── Env commands ──────────────────────────────────────────────────────────────
+
 
 @env_app.command("setup")
 def env_setup(pod_id: str, config_path: Path = _CONFIG_OPTION) -> None:
@@ -1586,11 +1669,16 @@ def env_mlflow_stop(pod_id: str, config_path: Path = _CONFIG_OPTION) -> None:
 
 # ── Train command ─────────────────────────────────────────────────────────────
 
+
 @app.command("train")
 def train_cmd(
     pod_id: str,
-    train_command: list[str] = typer.Argument(..., help="Command to run (leading 'uv run' is stripped)"),
-    mlflow_uri: Optional[str] = typer.Option(None, "--mlflow-uri", help="Override MLFLOW_TRACKING_URI"),
+    train_command: list[str] = typer.Argument(
+        ..., help="Command to run (leading 'uv run' is stripped)"
+    ),
+    mlflow_uri: Optional[str] = typer.Option(
+        None, "--mlflow-uri", help="Override MLFLOW_TRACKING_URI"
+    ),
     config_path: Path = _CONFIG_OPTION,
 ) -> None:
     """Run a training command on a running pod via SSH."""
@@ -1605,11 +1693,16 @@ def train_cmd(
 
 # ── Run command (full pipeline, single pod) ───────────────────────────────────
 
+
 @app.command("run")
 def run_cmd(
-    train_command: list[str] = typer.Argument(..., help="Training command (leading 'uv run' is stripped)"),
+    train_command: list[str] = typer.Argument(
+        ..., help="Training command (leading 'uv run' is stripped)"
+    ),
     dataset: Optional[str] = typer.Option(None, "--dataset"),
-    on_complete: Optional[str] = typer.Option(None, "--on-complete", help="terminate|stop|keep"),
+    on_complete: Optional[str] = typer.Option(
+        None, "--on-complete", help="terminate|stop|keep"
+    ),
     gpu_type: Optional[str] = typer.Option(None, "--gpu-type"),
     config_path: Path = _CONFIG_OPTION,
 ) -> None:
@@ -1649,7 +1742,11 @@ def run_cmd(
 
         typer.echo("Running training...")
         full_cmd = f"cd {config.remote_project_dir} && {' '.join(normalized)}"
-        run_remote(target, full_cmd, env={"MLFLOW_TRACKING_URI": f"http://localhost:{config.mlflow_port}"})
+        run_remote(
+            target,
+            full_cmd,
+            env={"MLFLOW_TRACKING_URI": f"http://localhost:{config.mlflow_port}"},
+        )
 
         typer.echo("Pulling results...")
         pull_results(target, config)
@@ -1659,12 +1756,16 @@ def run_cmd(
     except Exception as exc:
         typer.echo(f"\nError: {exc}", err=True)
         if pod_id:
-            typer.echo(f"Pod {pod_id} left running — SSH in to debug or terminate manually:", err=True)
+            typer.echo(
+                f"Pod {pod_id} left running — SSH in to debug or terminate manually:",
+                err=True,
+            )
             typer.echo(f"  python -m remote pod terminate {pod_id}", err=True)
         raise typer.Exit(1)
 
 
 # ── Sweep commands ────────────────────────────────────────────────────────────
+
 
 @sweep_app.command("create-mlflow-pod")
 def sweep_create_mlflow_pod(config_path: Path = _CONFIG_OPTION) -> None:
@@ -1672,7 +1773,9 @@ def sweep_create_mlflow_pod(config_path: Path = _CONFIG_OPTION) -> None:
     config = load_config(config_path)
     pod_id = create_mlflow_pod(config)
     typer.echo(pod_id)
-    typer.echo(f"MLflow URL (once running): {mlflow_proxy_url(pod_id, config)}", err=True)
+    typer.echo(
+        f"MLflow URL (once running): {mlflow_proxy_url(pod_id, config)}", err=True
+    )
 
 
 @sweep_app.command("run")

@@ -67,11 +67,16 @@ from typing import Protocol
 import numpy as np
 import pandas as pd
 
+
 class Forecaster(Protocol):
     """A model that can be fit on data up to a cutoff and predict the next horizon."""
+
     def fit(self, train_up_to: pd.Timestamp) -> None: ...
-    def predict(self) -> np.ndarray:  # shape [horizon, n_stores, n_families], sales space
+    def predict(
+        self,
+    ) -> np.ndarray:  # shape [horizon, n_stores, n_families], sales space
         ...
+
 
 @dataclass
 class BacktestConfig:
@@ -79,20 +84,23 @@ class BacktestConfig:
     horizon: int = 16
     min_train_days: int = 365  # reject folds whose training slice is shorter than this
 
+
 @dataclass
 class BacktestResult:
-    per_fold: pd.DataFrame       # columns: fold, cutoff, rmsle
-    per_horizon: pd.DataFrame    # columns: fold, horizon_step (1..16), rmsle
-    per_family: pd.DataFrame     # columns: fold, family, rmsle
+    per_fold: pd.DataFrame  # columns: fold, cutoff, rmsle
+    per_horizon: pd.DataFrame  # columns: fold, horizon_step (1..16), rmsle
+    per_family: pd.DataFrame  # columns: fold, family, rmsle
+
     @property
     def mean_rmsle(self) -> float: ...
     @property
     def std_rmsle(self) -> float: ...
     def log_to_mlflow(self) -> None: ...
 
+
 def backtest(
     forecaster_factory: Callable[[], Forecaster],
-    data: StoreData,          # used only for fold-cutoff generation and actuals lookup
+    data: StoreData,  # used only for fold-cutoff generation and actuals lookup
     config: BacktestConfig,
 ) -> BacktestResult: ...
 ```

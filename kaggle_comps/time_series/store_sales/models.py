@@ -5,6 +5,7 @@ from collections import OrderedDict
 
 import torch
 from torch import Tensor, nn
+from torch.nn.attention import SDPBackend, sdpa_kernel
 
 from common.modules import GetLastIndex, PositionalEncoding
 
@@ -460,9 +461,7 @@ class StoreSalesHierarchicalEncoder(nn.Module):
         # mem-efficient attention both fail with this batch size on sm86 (PyTorch 2.4 bug).
         # Math attention is safe: seq=reduction_channels=12, so the QK^T matrix is tiny.
         if x.is_cuda:
-            with torch.backends.cuda.sdp_kernel(
-                enable_flash=False, enable_math=True, enable_mem_efficient=False
-            ):
+            with sdpa_kernel(SDPBackend.MATH):
                 x = self.time_encoder(x)
         else:
             x = self.time_encoder(x)

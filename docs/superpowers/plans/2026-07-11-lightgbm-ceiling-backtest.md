@@ -254,6 +254,7 @@ git commit -m "Add BacktestConfig and fold-cutoff generation"
 # tests/time_series/test_store_sales.py  (add near other StoreData tests)
 def test_dates_attribute_matches_sales_tensor_length(mock_data_dir) -> None:
     from time_series.store_sales import StoreData
+
     store_data = StoreData(window_lags=1, output_lags=1, data_dir=mock_data_dir)
     assert len(store_data.dates) == store_data.sales_tensor.shape[0]
     assert list(store_data.dates) == sorted(store_data.dates)
@@ -315,9 +316,15 @@ from time_series.store_sales.backtest import BacktestResult
 
 def test_backtest_result_mean_and_std() -> None:
     per_fold = pd.DataFrame(
-        {"fold": [0, 1, 2], "cutoff": pd.to_datetime(["2020-01-01"] * 3), "rmsle": [1.0, 2.0, 3.0]}
+        {
+            "fold": [0, 1, 2],
+            "cutoff": pd.to_datetime(["2020-01-01"] * 3),
+            "rmsle": [1.0, 2.0, 3.0],
+        }
     )
-    result = BacktestResult(per_fold=per_fold, per_horizon=pd.DataFrame(), per_family=pd.DataFrame())
+    result = BacktestResult(
+        per_fold=per_fold, per_horizon=pd.DataFrame(), per_family=pd.DataFrame()
+    )
     assert result.mean_rmsle == pytest.approx(2.0)
     assert result.std_rmsle == pytest.approx(np.std([1.0, 2.0, 3.0], ddof=1))
 ```
@@ -476,16 +483,26 @@ def backtest(
         start = date_to_index[cutoff] + 1
         actual = np.asarray(store_data.sales_tensor)[start : start + config.horizon]
 
-        fold_rows.append({"fold": fold, "cutoff": cutoff, "rmsle": rmsle(actual, prediction)})
+        fold_rows.append(
+            {"fold": fold, "cutoff": cutoff, "rmsle": rmsle(actual, prediction)}
+        )
         for step in range(config.horizon):
             horizon_rows.append(
-                {"fold": fold, "horizon_step": step + 1, "rmsle": rmsle(actual[step], prediction[step])}
+                {
+                    "fold": fold,
+                    "horizon_step": step + 1,
+                    "rmsle": rmsle(actual[step], prediction[step]),
+                }
             )
         for family_index, family in enumerate(families):
             horizon_slice_actual = actual[:, :, family_index]
             horizon_slice_pred = prediction[:, :, family_index]
             family_rows.append(
-                {"fold": fold, "family": family, "rmsle": rmsle(horizon_slice_actual, horizon_slice_pred)}
+                {
+                    "fold": fold,
+                    "family": family,
+                    "rmsle": rmsle(horizon_slice_actual, horizon_slice_pred),
+                }
             )
 
     return BacktestResult(
@@ -533,11 +550,19 @@ from time_series.store_sales.backtest import BacktestResult
 
 def test_log_to_mlflow_records_summary_metrics(tmp_path) -> None:
     per_fold = pd.DataFrame(
-        {"fold": [0, 1], "cutoff": pd.to_datetime(["2020-01-01", "2020-01-17"]), "rmsle": [0.8, 1.0]}
+        {
+            "fold": [0, 1],
+            "cutoff": pd.to_datetime(["2020-01-01", "2020-01-17"]),
+            "rmsle": [0.8, 1.0],
+        }
     )
-    per_horizon = pd.DataFrame({"fold": [0, 0], "horizon_step": [1, 2], "rmsle": [0.7, 0.9]})
+    per_horizon = pd.DataFrame(
+        {"fold": [0, 0], "horizon_step": [1, 2], "rmsle": [0.7, 0.9]}
+    )
     per_family = pd.DataFrame({"fold": [0], "family": ["A"], "rmsle": [0.85]})
-    result = BacktestResult(per_fold=per_fold, per_horizon=per_horizon, per_family=per_family)
+    result = BacktestResult(
+        per_fold=per_fold, per_horizon=per_horizon, per_family=per_family
+    )
 
     mlflow.set_tracking_uri(f"file://{tmp_path}/mlruns")
     mlflow.set_experiment("test_backtest_logging")
@@ -624,7 +649,12 @@ from time_series.store_sales.tabular import FeatureConfig, add_origin_features
 def _single_series(n_days: int = 30) -> pd.DataFrame:
     dates = pd.date_range("2020-01-01", periods=n_days, freq="D")
     return pd.DataFrame(
-        {"date": dates, "store": 1, "family": "A", "sales": np.arange(n_days, dtype=float)}
+        {
+            "date": dates,
+            "store": 1,
+            "family": "A",
+            "sales": np.arange(n_days, dtype=float),
+        }
     )
 
 
@@ -670,7 +700,9 @@ class FeatureConfig:
     horizon: int = 16
 
 
-def add_origin_features(sales_long: pd.DataFrame, config: FeatureConfig) -> pd.DataFrame:
+def add_origin_features(
+    sales_long: pd.DataFrame, config: FeatureConfig
+) -> pd.DataFrame:
     """Add lag and rolling features computed as-of each row's date.
 
     Input columns: date, store, family, sales. Output adds lag_{k} and
@@ -780,7 +812,7 @@ Add to `tabular.py`. (Implementation notes for the executing engineer: build the
 ```python
 import numpy as np
 
-FEATURE_COLUMNS: list[str] = []       # populated below after column construction
+FEATURE_COLUMNS: list[str] = []  # populated below after column construction
 CATEGORICAL_COLUMNS: list[str] = ["store", "family", "city", "state", "type", "cluster"]
 
 
@@ -835,7 +867,9 @@ def _promotion_long(store_data) -> pd.DataFrame:
 
 def _national_holiday_dates(store_data) -> set:
     holidays = store_data.holidays
-    national = holidays[holidays["locale"] == "National"] if "locale" in holidays else holidays
+    national = (
+        holidays[holidays["locale"] == "National"] if "locale" in holidays else holidays
+    )
     return set(pd.to_datetime(national["date"]).dt.normalize())
 
 
@@ -850,11 +884,15 @@ def _feature_frame(
     """
     sales_long = sales_long_from_store_data(store_data)
     origin_features = add_origin_features(sales_long, config)
-    feature_cols = [c for c in origin_features.columns if c.startswith(("lag_", "roll_"))]
+    feature_cols = [
+        c for c in origin_features.columns if c.startswith(("lag_", "roll_"))
+    ]
 
     # join origin features on (store, family, origin_date == date)
     frame = origins_and_horizons.merge(
-        origin_features[["store", "family", "date", *feature_cols]].rename(columns={"date": "origin_date"}),
+        origin_features[["store", "family", "date", *feature_cols]].rename(
+            columns={"date": "origin_date"}
+        ),
         on=["store", "family", "origin_date"],
         how="left",
     )
@@ -873,7 +911,9 @@ def _feature_frame(
 
     # static store categoricals
     static = store_data.stores.reset_index().rename(columns={"store_nbr": "store"})
-    frame = frame.merge(static[["store", "city", "state", "type", "cluster"]], on="store", how="left")
+    frame = frame.merge(
+        static[["store", "city", "state", "type", "cluster"]], on="store", how="left"
+    )
 
     frame["horizon_step"] = frame["horizon_step"].astype(int)
     return frame
@@ -881,17 +921,25 @@ def _feature_frame(
 
 def _model_feature_columns(config: FeatureConfig) -> list[str]:
     lag_cols = [f"lag_{k}" for k in config.lags]
-    roll_cols = [f"roll_{w}_{stat}" for w in config.rolling_windows for stat in ("mean", "std", "min", "max")]
+    roll_cols = [
+        f"roll_{w}_{stat}"
+        for w in config.rolling_windows
+        for stat in ("mean", "std", "min", "max")
+    ]
     calendar = ["dayofweek", "day", "month", "is_weekend", "is_15th", "is_month_end"]
     known_future = ["onpromotion", "is_holiday", "horizon_step"]
     return [*lag_cols, *roll_cols, *calendar, *known_future, *CATEGORICAL_COLUMNS]
 
 
-def build_training_frame(store_data, config: FeatureConfig, train_up_to: pd.Timestamp) -> pd.DataFrame:
+def build_training_frame(
+    store_data, config: FeatureConfig, train_up_to: pd.Timestamp
+) -> pd.DataFrame:
     """One row per (target_date t <= cutoff, store, family, horizon h); target = log1p(sales[t])."""
     dates = pd.DatetimeIndex(store_data.dates)
     train_dates = dates[dates <= train_up_to]
-    sales_long = sales_long_from_store_data(store_data).set_index(["date", "store", "family"])["sales"]
+    sales_long = sales_long_from_store_data(store_data).set_index(
+        ["date", "store", "family"]
+    )["sales"]
 
     rows = []
     stores = list(store_data.stores.index)
@@ -911,7 +959,9 @@ def build_training_frame(store_data, config: FeatureConfig, train_up_to: pd.Time
                             "origin_date": origin_date,
                             "horizon_step": horizon_step,
                             "target_date": target_date,
-                            "target": float(np.log1p(sales_long.loc[(target_date, store, family)])),
+                            "target": float(
+                                np.log1p(sales_long.loc[(target_date, store, family)])
+                            ),
                         }
                     )
     origins = pd.DataFrame(rows)
@@ -919,7 +969,9 @@ def build_training_frame(store_data, config: FeatureConfig, train_up_to: pd.Time
     return frame.dropna(subset=[f"lag_{max(config.lags)}"]) if config.lags else frame
 
 
-def build_prediction_frame(store_data, config: FeatureConfig, origin: pd.Timestamp) -> pd.DataFrame:
+def build_prediction_frame(
+    store_data, config: FeatureConfig, origin: pd.Timestamp
+) -> pd.DataFrame:
     """Rows for a single origin at h = 1..horizon; target days origin+1..origin+horizon; no target."""
     stores = list(store_data.stores.index)
     families = list(store_data.families)
@@ -990,7 +1042,9 @@ from time_series.store_sales.tabular import FeatureConfig
 def test_forecaster_predict_shape_and_nonneg(mock_data_dir) -> None:
     store_data = StoreData(window_lags=1, output_lags=1, data_dir=mock_data_dir)
     feature_config = FeatureConfig(lags=(1,), rolling_windows=(), horizon=1)
-    forecaster = LightGBMForecaster(store_data, feature_config, LGBMParams(n_estimators=5))
+    forecaster = LightGBMForecaster(
+        store_data, feature_config, LGBMParams(n_estimators=5)
+    )
     forecaster.fit(store_data.dates[-1])
     prediction = forecaster.predict()
     n_stores = store_data.stores.shape[0]
@@ -1004,10 +1058,13 @@ def test_forecaster_is_deterministic(mock_data_dir) -> None:
     feature_config = FeatureConfig(lags=(1,), rolling_windows=(), horizon=1)
 
     def make() -> LightGBMForecaster:
-        return LightGBMForecaster(store_data, feature_config, LGBMParams(n_estimators=5, seed=0))
+        return LightGBMForecaster(
+            store_data, feature_config, LGBMParams(n_estimators=5, seed=0)
+        )
 
     a, b = make(), make()
-    a.fit(store_data.dates[-1]); b.fit(store_data.dates[-1])
+    a.fit(store_data.dates[-1])
+    b.fit(store_data.dates[-1])
     np.testing.assert_allclose(a.predict(), b.predict())
 ```
 
@@ -1057,7 +1114,9 @@ class LightGBMForecaster:
     expm1'd and clipped at 0. Store/family output axes match StoreData ordering.
     """
 
-    def __init__(self, store_data, feature_config: FeatureConfig, params: LGBMParams) -> None:
+    def __init__(
+        self, store_data, feature_config: FeatureConfig, params: LGBMParams
+    ) -> None:
         self._store_data = store_data
         self._feature_config = feature_config
         self._params = params
@@ -1067,7 +1126,9 @@ class LightGBMForecaster:
         self._families = list(store_data.families)
 
     def fit(self, train_up_to: pd.Timestamp) -> None:
-        frame = build_training_frame(self._store_data, self._feature_config, pd.Timestamp(train_up_to))
+        frame = build_training_frame(
+            self._store_data, self._feature_config, pd.Timestamp(train_up_to)
+        )
         x = self._prepare(frame)
         y = frame["target"].to_numpy()
         self._model = lgb.LGBMRegressor(
@@ -1086,7 +1147,9 @@ class LightGBMForecaster:
         if self._model is None:
             raise RuntimeError("fit must be called before predict")
         origin = self._store_data.dates[-1]
-        frame = build_prediction_frame(self._store_data, self._feature_config, pd.Timestamp(origin))
+        frame = build_prediction_frame(
+            self._store_data, self._feature_config, pd.Timestamp(origin)
+        )
         preds_log = self._model.predict(self._prepare(frame))
         frame = frame.assign(pred=np.clip(np.expm1(preds_log), a_min=0.0, a_max=None))
         return self._to_grid(frame)
@@ -1103,7 +1166,11 @@ class LightGBMForecaster:
         store_pos = {store: idx for idx, store in enumerate(self._stores)}
         family_pos = {family: idx for idx, family in enumerate(self._families)}
         for _, row in frame.iterrows():
-            grid[int(row["horizon_step"]) - 1, store_pos[row["store"]], family_pos[row["family"]]] = row["pred"]
+            grid[
+                int(row["horizon_step"]) - 1,
+                store_pos[row["store"]],
+                family_pos[row["family"]],
+            ] = row["pred"]
         return grid
 ```
 
@@ -1123,7 +1190,9 @@ def test_forecaster_plugs_into_backtest(mock_data_dir) -> None:
     config = BacktestConfig(n_folds=1, horizon=1, min_train_days=1)
 
     def factory() -> LightGBMForecaster:
-        return LightGBMForecaster(store_data, feature_config, LGBMParams(n_estimators=5))
+        return LightGBMForecaster(
+            store_data, feature_config, LGBMParams(n_estimators=5)
+        )
 
     result = backtest(factory, store_data, config)
     assert len(result.per_fold) >= 1
@@ -1158,6 +1227,7 @@ git commit -m "Add LightGBMForecaster with backtest integration"
 ```python
 def test_run_backtest_helper_returns_result(mock_data_dir) -> None:
     from time_series.main_store_sales_lgbm import run_backtest
+
     store_data = StoreData(window_lags=1, output_lags=1, data_dir=mock_data_dir)
     result = run_backtest(
         store_data,
@@ -1212,7 +1282,9 @@ def run_backtest(
 
 
 def parse_args() -> argparse.Namespace:
-    parser = argparse.ArgumentParser(description="Backtest the LightGBM store-sales ceiling")
+    parser = argparse.ArgumentParser(
+        description="Backtest the LightGBM store-sales ceiling"
+    )
     parser.add_argument("--n-folds", type=int, default=5)
     parser.add_argument("--horizon", type=int, default=16)
     parser.add_argument("--n-estimators", type=int, default=300)
@@ -1224,7 +1296,9 @@ def main() -> None:
     args = parse_args()
     store_data = StoreData(flatten_output=False)
     feature_config = FeatureConfig(horizon=args.horizon)
-    params = LGBMParams(n_estimators=args.n_estimators, learning_rate=args.learning_rate)
+    params = LGBMParams(
+        n_estimators=args.n_estimators, learning_rate=args.learning_rate
+    )
     backtest_config = BacktestConfig(n_folds=args.n_folds, horizon=args.horizon)
 
     mlflow.lightgbm.autolog()
@@ -1249,7 +1323,9 @@ def main() -> None:
         )
         result = run_backtest(store_data, feature_config, params, backtest_config)
         result.log_to_mlflow()
-        print(f"RMSLE {result.mean_rmsle:.4f} ± {result.std_rmsle:.4f} (MSLE {result.mean_rmsle**2:.4f})")
+        print(
+            f"RMSLE {result.mean_rmsle:.4f} ± {result.std_rmsle:.4f} (MSLE {result.mean_rmsle**2:.4f})"
+        )
 
 
 if __name__ == "__main__":

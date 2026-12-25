@@ -4,6 +4,7 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
+from common.model_registry import TRACKING_URI
 from remote.config import RunPodConfig
 from remote.ssh import SSHTarget
 from remote.sync import pull_results, push_code, push_data
@@ -132,20 +133,7 @@ def test_pull_results_export_import_pipeline(
     assert "rsync" in all_cmds[1]
     assert f"{target.user}@{target.host}" in all_cmds[1]
     assert "mlflow-export" in all_cmds[1]
-    # Step 3: import-experiments into local file store
+    # Step 3: import-experiments into the local tracking server
     assert "import-experiments" in all_cmds[2]
     import_env = mock_run.call_args_list[2][1].get("env", {})
-    assert "MLFLOW_TRACKING_URI" in import_env
-    assert "mlruns" in import_env["MLFLOW_TRACKING_URI"]
-
-
-def test_pull_results_creates_local_dir(
-    config: RunPodConfig,
-    target: SSHTarget,
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    monkeypatch.chdir(tmp_path)
-    with patch("subprocess.run", return_value=_ok()):
-        pull_results(target, config)
-    assert (tmp_path / config.local_mlruns_dir).exists()
+    assert import_env["MLFLOW_TRACKING_URI"] == TRACKING_URI

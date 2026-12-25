@@ -54,9 +54,10 @@ def pruning_callback(
         if step % PRUNING_REPORT_INTERVAL:
             return
         assert env.evaluation_result_list is not None
-        # lgb.cv entries are (dataset_name, metric_name, mean, is_higher_better, stdv).
         auc_mean = next(
-            entry[2] for entry in env.evaluation_result_list if entry[1] == "auc"
+            result.metric_value
+            for result in env.evaluation_result_list
+            if result.metric_name == "auc"
         )
         trial.report(auc_mean, step)
         if trial.should_prune():

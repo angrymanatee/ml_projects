@@ -9,8 +9,9 @@ dependencies = [
     "ipywidgets>=8.1.8",
     "kaggle>=2.1.2",
     "matplotlib>=3.10.9",
-    "mlflow>=3.12.0",
-    "numpy>=2.4.6",
+    "mlflow>=3.19.0",
+    # pandas 2 triggers a NumPy timedelta deprecation that will become an error.
+    "numpy>=2.4.6,<2.6",
     "optuna>=4.9.0",
     "pandas>=2.2.0,<3",
     "plotly>=6.7.0",
@@ -20,12 +21,12 @@ dependencies = [
     "torchaudio>=2.11.0",
     "torchvision>=0.27.0",
     "tqdm>=4.67.3",
-    "runpod>=1.7.0",
+    "runpod>=2.5.0",
     "typer>=0.12.0",
     "pyyaml>=6.0",
     "mlflow-export-import>=1.2.0",
     "tabulate>=0.10.0",
-    "lightgbm>=4.6.0",
+    "lightgbm>=4.7.0",
 ]
 
 [dependency-groups]
@@ -41,24 +42,28 @@ dev = [
     "shellcheck-py>=0.11.0.1",
 ]
 remote = [
-    "mlflow>=3.12.0",
+    "mlflow>=3.19.0",
     "mlflow-export-import>=1.2.0",
     "tabulate>=0.9.0",
     "optuna>=4.9.0",
     "pandas>=2.2.0,<3",
-    "numpy>=2.4.6",
+    # pandas 2 triggers a NumPy timedelta deprecation that will become an error.
+    "numpy>=2.4.6,<2.6",
     "scikit-learn>=1.8.0",
     "scipy>=1.17.1",
     "tqdm>=4.67.3",
     "kaggle>=2.1.2",
     "plotly>=5.0.0",
     "matplotlib>=3.10.9",
-    "lightgbm>=4.6.0",
+    "lightgbm>=4.7.0",
 ]
 # torch / torchvision / torchaudio intentionally excluded — provided by RunPod pod image
 rl_godot = [
     "godot-rl==0.8.2",
 ]
+
+[tool.uv]
+default-groups = ["dev", "rl_godot"]
 
 [tool.ruff]
 line-length = 88

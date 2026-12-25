@@ -33,10 +33,15 @@ Notebook kernels auto-`chdir` to the repo root via `~/.ipython/profile_default/s
 ```python
 # ~/.ipython/profile_default/startup/00-repo-root.py
 import os, subprocess
+
 try:
-    root = subprocess.check_output(
-        ["git", "rev-parse", "--show-toplevel"], stderr=subprocess.DEVNULL
-    ).decode().strip()
+    root = (
+        subprocess.check_output(
+            ["git", "rev-parse", "--show-toplevel"], stderr=subprocess.DEVNULL
+        )
+        .decode()
+        .strip()
+    )
     if os.getcwd() != root:
         os.chdir(root)
 except Exception:

@@ -12,7 +12,6 @@ pod_name_prefix: "mlprojects-test"
 remote_project_dir: "/workspace/mlprojects"
 remote_data_dir: "/workspace/data"
 remote_mlruns_dir: "/workspace/mlruns"
-local_mlruns_dir: "mlruns"
 
 default_datasets: []
 

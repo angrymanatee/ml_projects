@@ -41,7 +41,7 @@ Stored in `data/credit_card_fraud/` (gitignored). Download with `FraudData(downl
 ```python
 from kaggle_comps.credit_card_fraud.data import FraudData
 
-data = FraudData()               # pass download=True on first run
+data = FraudData()  # pass download=True on first run
 data.train_data, data.test_data, data.sample_submission
 ```
 

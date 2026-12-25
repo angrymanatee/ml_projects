@@ -74,7 +74,7 @@ def test_pod_status(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("RUNPOD_API_KEY", "key")
     monkeypatch.chdir(tmp_path)
 
-    with patch("remote.cli.get_pod", return_value={"desiredStatus": "RUNNING"}):
+    with patch("remote.cli.get_pod", return_value={"status": "RUNNING"}):
         result = runner.invoke(app, ["pod", "status", "abc123"])
     assert result.exit_code == 0
     assert "RUNNING" in result.output

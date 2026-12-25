@@ -25,17 +25,15 @@ def _running_pod(pod_id: str = "abc123") -> dict:
     return {
         "id": pod_id,
         "name": "mlprojects-run",
-        "desiredStatus": "RUNNING",
-        "runtime": {
-            "ports": [
-                {
-                    "ip": "1.2.3.4",
-                    "publicPort": 22345,
-                    "privatePort": 22,
-                    "isIpPublic": True,
-                    "type": "tcp",
-                }
-            ]
+        "status": "RUNNING",
+        "ssh": {
+            "proxy": None,
+            "direct": {
+                "host": "1.2.3.4",
+                "port": 22345,
+                "username": "root",
+                "command": "ssh root@1.2.3.4 -p 22345",
+            },
         },
     }
 
@@ -73,6 +71,27 @@ def test_create_mlflow_pod_returns_id(config: RunPodConfig) -> None:
     assert str(config.mlflow_port) in kwargs["ports"]
 
 
+def test_create_pods_send_valid_rest_requests(config: RunPodConfig) -> None:
+    """Runs the real SDK with only its transport stubbed.
+
+    Mocking the whole SDK hides arguments that a new version rejects.
+    """
+    with patch(
+        "runpod.api.ctl_commands.run_rest_request", return_value={"id": "x"}
+    ) as mock_request:
+        create_pod(config)
+        create_pod(config, cpu_instance_id="cpu3c-2-4")
+        create_mlflow_pod(config)
+    gpu_body, cpu_body, mlflow_body = [
+        call.kwargs["json"] for call in mock_request.call_args_list
+    ]
+    assert gpu_body["gpu"] == {"id": config.gpu_type, "count": config.gpu_count}
+    assert cpu_body["cpu"] == {"id": "cpu3c", "vcpuCount": 2}
+    assert "gpu" not in mlflow_body
+    assert mlflow_body["cpu"] == {"id": "cpu3g", "vcpuCount": 2}
+    assert mlflow_body["ports"] == ["22/tcp", f"{config.mlflow_port}/http"]
+
+
 def test_wait_for_running_returns_ssh_target(config: RunPodConfig) -> None:
     with patch("remote.pod.runpod_sdk") as mock_sdk:
         mock_sdk.get_pod.return_value = _running_pod()
@@ -83,7 +102,11 @@ def test_wait_for_running_returns_ssh_target(config: RunPodConfig) -> None:
 
 
 def test_wait_for_running_polls_until_running(config: RunPodConfig) -> None:
-    not_yet = {"id": "x", "desiredStatus": "CREATED", "runtime": {"ports": []}}
+    not_yet = {
+        "id": "x",
+        "status": "PROVISIONING",
+        "ssh": {"proxy": None, "direct": None},
+    }
     with patch("remote.pod.runpod_sdk") as mock_sdk, patch("remote.pod.time.sleep"):
         mock_sdk.get_pod.side_effect = [not_yet, not_yet, _running_pod()]
         target = wait_for_running(config, "x")
@@ -100,9 +123,9 @@ def test_wait_for_running_handles_none_response(config: RunPodConfig) -> None:
     assert isinstance(target, SSHTarget)
 
 
-def test_wait_for_running_handles_none_runtime(config: RunPodConfig) -> None:
-    """runtime key present but None transiently during startup."""
-    starting = {"id": "x", "desiredStatus": "RUNNING", "runtime": None}
+def test_wait_for_running_waits_for_direct_ssh(config: RunPodConfig) -> None:
+    """A RUNNING pod has no direct SSH endpoint until its port is mapped."""
+    starting = {"id": "x", "status": "RUNNING", "ssh": {"proxy": None, "direct": None}}
     with patch("remote.pod.runpod_sdk") as mock_sdk, patch("remote.pod.time.sleep"):
         mock_sdk.get_pod.side_effect = [starting, _running_pod()]
         target = wait_for_running(config, "x")
@@ -110,7 +133,11 @@ def test_wait_for_running_handles_none_runtime(config: RunPodConfig) -> None:
 
 
 def test_wait_for_running_times_out(config: RunPodConfig) -> None:
-    not_running = {"id": "x", "desiredStatus": "CREATED", "runtime": {"ports": []}}
+    not_running = {
+        "id": "x",
+        "status": "PROVISIONING",
+        "ssh": {"proxy": None, "direct": None},
+    }
     with patch("remote.pod.runpod_sdk") as mock_sdk, patch("remote.pod.time.sleep"):
         mock_sdk.get_pod.return_value = not_running
         with pytest.raises(TimeoutError):
@@ -126,7 +153,7 @@ def test_get_ssh_target_extracts_port(config: RunPodConfig) -> None:
 
 
 def test_get_ssh_target_raises_when_no_port(config: RunPodConfig) -> None:
-    pod = {"id": "x", "desiredStatus": "RUNNING", "runtime": {"ports": []}}
+    pod = {"id": "x", "status": "RUNNING", "ssh": {"proxy": None, "direct": None}}
     with patch("remote.pod.runpod_sdk") as mock_sdk:
         mock_sdk.get_pod.return_value = pod
         with pytest.raises(RuntimeError, match="No public SSH port"):
@@ -141,7 +168,7 @@ def test_get_ssh_target_raises_when_pod_not_found(config: RunPodConfig) -> None:
 
 
 def test_get_pod_returns_raw_dict(config: RunPodConfig) -> None:
-    pod_data = {"id": "abc123", "desiredStatus": "RUNNING", "runtime": {"ports": []}}
+    pod_data = {"id": "abc123", "status": "RUNNING"}
     with patch("remote.pod.runpod_sdk") as mock_sdk:
         mock_sdk.get_pod.return_value = pod_data
         result = get_pod(config, "abc123")
@@ -149,11 +176,18 @@ def test_get_pod_returns_raw_dict(config: RunPodConfig) -> None:
     mock_sdk.get_pod.assert_called_once_with("abc123")
 
 
+def test_get_pod_raises_when_not_found(config: RunPodConfig) -> None:
+    with patch("remote.pod.runpod_sdk") as mock_sdk:
+        mock_sdk.get_pod.return_value = None
+        with pytest.raises(RuntimeError, match="not found"):
+            get_pod(config, "missing-pod")
+
+
 def test_list_pods(config: RunPodConfig) -> None:
     with patch("remote.pod.runpod_sdk") as mock_sdk:
         mock_sdk.get_pods.return_value = [
-            {"id": "a1", "name": "mlprojects-1", "desiredStatus": "RUNNING"},
-            {"id": "b2", "name": "mlprojects-2", "desiredStatus": "EXITED"},
+            {"id": "a1", "name": "mlprojects-1", "status": "RUNNING"},
+            {"id": "b2", "name": "mlprojects-2", "status": "EXITED"},
         ]
         pods = list_pods(config)
     assert len(pods) == 2

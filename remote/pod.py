@@ -25,16 +25,13 @@ def _init_sdk(config: RunPodConfig) -> None:
 
 
 def _extract_ssh_target(pod: dict, config: RunPodConfig) -> SSHTarget:
-    ports = (pod.get("runtime") or {}).get("ports", [])
-    ssh_port = next(
-        (p for p in ports if p.get("privatePort") == 22 and p.get("isIpPublic")),
-        None,
-    )
-    if not ssh_port:
+    # The alternative, ssh.proxy, is interactive-only and cannot carry rsync.
+    direct = (pod.get("ssh") or {}).get("direct")
+    if not direct:
         raise RuntimeError(f"No public SSH port found for pod {pod['id']!r}")
     return SSHTarget(
-        host=ssh_port["ip"],
-        port=ssh_port["publicPort"],
+        host=direct["host"],
+        port=direct["port"],
         identity_file=config.ssh_key_path,
     )
 
@@ -81,7 +78,6 @@ def create_pod(
             cloud_type=config.cloud_type,
             container_disk_in_gb=20,
             ports="22/tcp",
-            support_public_ip=True,
         )
     else:
         pod = runpod_sdk.create_pod(
@@ -92,17 +88,12 @@ def create_pod(
             gpu_count=gpu_count if gpu_count is not None else config.gpu_count,
             container_disk_in_gb=50,
             ports="22/tcp",
-            support_public_ip=True,
         )
     return pod["id"]
 
 
 def create_mlflow_pod(config: RunPodConfig) -> str:
-    """Create a persistent pod to host the MLflow tracking server.
-
-    Note: RunPod's SDK requires a gpu_type_id even for CPU workloads. If
-    creation fails, check whether the SDK supports cpu_only pods or pick
-    the cheapest GPU type from the RunPod dashboard and set it in config.
+    """Create a persistent CPU-only pod to host the MLflow tracking server.
 
     Returns:
         RunPod pod ID string.
@@ -111,29 +102,31 @@ def create_mlflow_pod(config: RunPodConfig) -> str:
     pod = runpod_sdk.create_pod(
         name=f"{config.pod_name_prefix}-mlflow",
         image_name=config.mlflow_cpu_image,
-        gpu_type_id=config.gpu_type,  # may need a cheap GPU type for CPU-only workloads
+        gpu_type_id=None,
+        instance_id=config.mlflow_cpu_instance_id,
         cloud_type="SECURE",
-        gpu_count=0,
         container_disk_in_gb=20,
         ports=f"22/tcp,{config.mlflow_port}/http",
-        support_public_ip=True,
     )
     return pod["id"]
 
 
 def get_pod(config: RunPodConfig, pod_id: str) -> dict:
-    """Fetch raw pod data from the RunPod API."""
-    _init_sdk(config)
-    return runpod_sdk.get_pod(pod_id)
+    """Fetch raw pod data from the RunPod API.
 
-
-def get_ssh_target(config: RunPodConfig, pod_id: str) -> SSHTarget:
-    """Fetch SSH connection info for a pod that is already running."""
+    Raises:
+        RuntimeError: If the pod does not exist.
+    """
     _init_sdk(config)
     pod = runpod_sdk.get_pod(pod_id)
     if pod is None:
         raise RuntimeError(f"Pod {pod_id!r} not found")
-    return _extract_ssh_target(pod, config)
+    return pod
+
+
+def get_ssh_target(config: RunPodConfig, pod_id: str) -> SSHTarget:
+    """Fetch SSH connection info for a pod that is already running."""
+    return _extract_ssh_target(get_pod(config, pod_id), config)
 
 
 def wait_for_running(
@@ -160,8 +153,8 @@ def wait_for_running(
         pod = runpod_sdk.get_pod(pod_id)
         if (
             pod is not None
-            and pod.get("desiredStatus") == "RUNNING"
-            and (pod.get("runtime") or {}).get("ports")
+            and pod.get("status") == "RUNNING"
+            and (pod.get("ssh") or {}).get("direct")
         ):
             return _extract_ssh_target(pod, config)
         time.sleep(_POLL_INTERVAL)
@@ -176,7 +169,7 @@ def list_pods(config: RunPodConfig) -> list[PodInfo]:
         PodInfo(
             pod_id=p["id"],
             name=p.get("name", ""),
-            status=p.get("desiredStatus", "UNKNOWN"),
+            status=p.get("status", "UNKNOWN"),
         )
         for p in runpod_sdk.get_pods()
     ]

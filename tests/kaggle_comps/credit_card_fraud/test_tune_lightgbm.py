@@ -77,7 +77,7 @@ def test_pruning_callback_raises_when_study_prunes() -> None:
         iteration=tune_lightgbm.PRUNING_REPORT_INTERVAL - 1,
         begin_iteration=0,
         end_iteration=tune_lightgbm.MAX_ROUNDS,
-        evaluation_result_list=[("valid", "auc", 0.8, True, 0.01)],
+        evaluation_result_list=[lgb.EvalResult("valid", "auc", 0.8, True, 0.01)],
     )
     with pytest.raises(optuna.TrialPruned):
         callback(env)

@@ -118,7 +118,7 @@ def pod_status(pod_id: str, config_path: Path = _CONFIG_OPTION) -> None:
     """Print the status of a pod."""
     config = load_config(config_path)
     pod = get_pod(config, pod_id)
-    typer.echo(pod.get("desiredStatus", "UNKNOWN"))
+    typer.echo(pod.get("status", "UNKNOWN"))
 
 
 @pod_app.command("stop")
@@ -166,7 +166,7 @@ def sync_push_data(
 
 @sync_app.command("pull")
 def sync_pull(pod_id: str, config_path: Path = _CONFIG_OPTION) -> None:
-    """Rsync mlruns/ from the pod back to local."""
+    """Import the pod's MLflow runs into the local tracking server."""
     config = load_config(config_path)
     target = get_ssh_target(config, pod_id)
     pull_results(target, config)
@@ -390,7 +390,7 @@ def sweep_run(
 
 @sweep_app.command("pull")
 def sweep_pull(mlflow_pod_id: str, config_path: Path = _CONFIG_OPTION) -> None:
-    """Pull mlruns/ from the MLflow pod back to local."""
+    """Import the MLflow pod's runs into the local tracking server."""
     config = load_config(config_path)
     target = get_ssh_target(config, mlflow_pod_id)
     pull_results(target, config)

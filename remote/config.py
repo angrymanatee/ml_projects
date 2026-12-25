@@ -22,6 +22,7 @@ class RunPodConfig:
     cloud_type: str = "SECURE"  # SECURE | COMMUNITY (community is cheaper)
     docker_image: str = "runpod/pytorch:2.4.0-py3.11-cuda12.4.1-devel-ubuntu22.04"
     mlflow_cpu_image: str = "runpod/base:0.6.2-cpu"
+    mlflow_cpu_instance_id: str = "cpu3g-2-8"  # general purpose, 2 vCPU / 8GB RAM
     # runpod/base:0.6.2-cpu doesn't have RunPod's SSH key setup wired up (not an
     # "official template" per their docs) — reuse the proven-working PyTorch image
     # instead, just on a CPU-only instance.
@@ -33,7 +34,6 @@ class RunPodConfig:
     remote_mlruns_dir: str = "/workspace/mlruns"
     remote_godot_build_dir: str = "/workspace/maze_bots_build"
     maze_bots_repo_path: str = "/Users/sauron/GodotProjects/maze_bots"
-    local_mlruns_dir: str = "mlruns"
     default_datasets: list[str] = field(default_factory=list)
     on_complete: str = "terminate"  # terminate | stop | keep
     mlflow_port: int = 5002

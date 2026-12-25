@@ -174,7 +174,7 @@ def test_log_to_mlflow_records_summary_metrics(tmp_path) -> None:
         per_fold=per_fold, per_horizon=per_horizon, per_family=per_family
     )
 
-    mlflow.set_tracking_uri(f"file://{tmp_path}/mlruns")
+    mlflow.set_tracking_uri(f"sqlite:///{tmp_path}/mlflow.db")
     mlflow.set_experiment("test_backtest_logging")
     with mlflow.start_run() as run:
         result.log_to_mlflow()

@@ -45,7 +45,9 @@ Full design rationale: `docs/superpowers/specs/2026-07-31-rl-godot-runpod-design
   ```
 - [ ] Add `push_godot_build`:
   ```python
-  def push_godot_build(target: SSHTarget, config: RunPodConfig, maze_bots_path: Path) -> None:
+  def push_godot_build(
+      target: SSHTarget, config: RunPodConfig, maze_bots_path: Path
+  ) -> None:
       """Rsync the exported Linux Godot binary to the remote pod.
 
       Args:
@@ -111,7 +113,9 @@ Full design rationale: `docs/superpowers/specs/2026-07-31-rl-godot-runpod-design
       `remote.environment`).
 - [ ] Add the subcommand group, mirroring `sweep_app`'s registration:
   ```python
-  godot_app = typer.Typer(help="Godot RL interface check on a CPU pod", no_args_is_help=True)
+  godot_app = typer.Typer(
+      help="Godot RL interface check on a CPU pod", no_args_is_help=True
+  )
   app.add_typer(godot_app, name="godot")
   ```
 - [ ] `godot push`:

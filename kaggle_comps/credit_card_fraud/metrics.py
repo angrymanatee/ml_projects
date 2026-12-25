@@ -1,4 +1,5 @@
 from dataclasses import asdict, dataclass
+from typing import cast
 
 import numpy as np
 from sklearn.metrics import (
@@ -26,7 +27,7 @@ class FraudMetrics:
 def get_metrics(true_output: np.ndarray, predicted_output: np.ndarray) -> FraudMetrics:
     return FraudMetrics(
         fraction_true=true_output.mean(),
-        ROC_AUC=float(roc_auc_score(true_output, predicted_output)),
+        ROC_AUC=cast(float, roc_auc_score(true_output, predicted_output)),
         average_precision=float(average_precision_score(true_output, predicted_output)),
         log_loss=float(log_loss(true_output, predicted_output)),
         brier_score_loss=float(brier_score_loss(true_output, predicted_output)),

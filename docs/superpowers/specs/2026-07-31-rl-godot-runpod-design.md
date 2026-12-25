@@ -31,9 +31,13 @@ maze_bots repo (its Linux binary already exists from Phase 2 and needs no change
 ## Config additions (`remote/config.py`)
 
 ```python
-godot_docker_image: str = "runpod/base:0.6.2-cpu"  # same cheap image as mlflow_cpu_image
+godot_docker_image: str = (
+    "runpod/base:0.6.2-cpu"  # same cheap image as mlflow_cpu_image
+)
 remote_godot_build_dir: str = "/workspace/maze_bots_build"
-maze_bots_repo_path: str = "/Users/sauron/GodotProjects/maze_bots"  # overridable via CLI
+maze_bots_repo_path: str = (
+    "/Users/sauron/GodotProjects/maze_bots"  # overridable via CLI
+)
 ```
 
 `maze_bots_repo_path` gets a default matching the path already hardcoded throughout this

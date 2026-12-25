@@ -25,10 +25,15 @@ If this file is missing on a new machine, create it to restore the behavior:
 ```python
 # ~/.ipython/profile_default/startup/00-repo-root.py
 import os, subprocess
+
 try:
-    root = subprocess.check_output(
-        ["git", "rev-parse", "--show-toplevel"], stderr=subprocess.DEVNULL
-    ).decode().strip()
+    root = (
+        subprocess.check_output(
+            ["git", "rev-parse", "--show-toplevel"], stderr=subprocess.DEVNULL
+        )
+        .decode()
+        .strip()
+    )
     if os.getcwd() != root:
         os.chdir(root)
 except Exception:

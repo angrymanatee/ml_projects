@@ -5,6 +5,7 @@ import subprocess
 import tempfile
 from pathlib import Path
 
+from common.model_registry import TRACKING_URI
 from remote.config import RunPodConfig
 from remote.ssh import SSHTarget, run_remote
 
@@ -120,9 +121,9 @@ def pull_results(target: SSHTarget, config: RunPodConfig) -> None:
     """Export MLflow runs from the remote pod and import them locally.
 
     Uses mlflow-export-import to export all experiments from the remote
-    tracking server, rsync the bundle locally, then import into the local
-    file-store. Run IDs are remapped on import so there are no collisions
-    with existing local runs.
+    tracking server, rsync the bundle locally, then import into the server at
+    TRACKING_URI, which must be running. Run IDs are remapped on import so there
+    are no collisions with existing local runs.
     """
     remote_export_dir = "/tmp/mlflow-export"
     remote_mlflow_uri = f"http://localhost:{config.mlflow_port}"
@@ -133,19 +134,15 @@ def pull_results(target: SSHTarget, config: RunPodConfig) -> None:
         env={"MLFLOW_TRACKING_URI": remote_mlflow_uri},
     )
 
-    local_mlruns = Path(config.local_mlruns_dir)
-    local_mlruns.mkdir(exist_ok=True)
-
     with tempfile.TemporaryDirectory(prefix="mlflow-export-") as local_export_dir:
         remote_source = f"{target.user}@{target.host}:{remote_export_dir}/"
         _run_rsync(remote_source, f"{local_export_dir}/", target)
 
-        local_tracking_uri = local_mlruns.resolve().as_uri()
         result = subprocess.run(
             ["import-experiments", "--input-dir", local_export_dir],
             capture_output=True,
             text=True,
-            env={**os.environ, "MLFLOW_TRACKING_URI": local_tracking_uri},
+            env={**os.environ, "MLFLOW_TRACKING_URI": TRACKING_URI},
         )
         if result.returncode != 0:
             raise RuntimeError(

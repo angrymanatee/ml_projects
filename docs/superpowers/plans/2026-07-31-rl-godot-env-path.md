@@ -23,7 +23,7 @@ Full design rationale: `docs/superpowers/specs/2026-07-31-rl-godot-env-path-desi
   ```python
   env_path: str | None = typer.Option(
       None, "--env-path", help="Path (no platform suffix) to an exported maze_bots binary"
-  ),
+  )
   ```
   and change:
   ```python

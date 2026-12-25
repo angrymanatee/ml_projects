@@ -324,7 +324,7 @@ dimension to `grid.y`, which has a hardware maximum of **65535** on all NVIDIA G
 At 114k, the kernel launch is unconditionally rejected with
 `cudaErrorInvalidConfiguration` — this happens regardless of dtype, head count, or
 sequence length. The fallback (math attention) works because standard `torch.matmul`
-uses `grid.x` (max ~$2^{31}$), not `grid.y`. The workaround (`sdp_kernel` context
+uses `grid.x` (max ~$2^{31}$), not `grid.y`. The workaround (`sdpa_kernel` context
 manager forcing math-only for the time encoder) was committed, but the fix only
 papers over the symptom.
 
@@ -396,7 +396,7 @@ bound looks like.
 
 ### Partial training run (killed at epoch 53/300, 2026-07-11)
 
-Ran on a RunPod A4000 (sm86). With the `sdp_kernel` math-only workaround in place for
+Ran on a RunPod A4000 (sm86). With the `sdpa_kernel` math-only workaround in place for
 the time encoder, training started and produced real loss values — no more CUDA errors.
 But it was slow:
 
