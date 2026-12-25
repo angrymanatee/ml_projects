@@ -17,5 +17,5 @@ local_mlruns_dir: "mlruns"
 default_datasets: []
 
 on_complete: "terminate"
-mlflow_port: 5000
+mlflow_port: 5002
 ssh_key_path: "/Users/sauron/.ssh/runpod.ed25519"

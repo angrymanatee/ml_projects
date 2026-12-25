@@ -23,7 +23,7 @@ local_mlruns_dir: "mlruns"
 default_datasets: []          # e.g. ["store-sales-time-series-forecasting"]
 
 on_complete: "terminate"      # terminate | stop | keep
-mlflow_port: 5000
+mlflow_port: 5002
 
 # Required — RunPod pods are reached by raw IP, which ~/.ssh/config Host
 # patterns (e.g. "Host *.runpod.io") don't match, and the default SSH agent

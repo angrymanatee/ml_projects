@@ -19,5 +19,5 @@ default_datasets:
   - "store-sales-time-series-forecasting"
 
 on_complete: "terminate"
-mlflow_port: 5000
+mlflow_port: 5002
 ssh_key_path: "/Users/sauron/.ssh/runpod.ed25519"

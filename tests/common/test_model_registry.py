@@ -9,7 +9,7 @@ def test_tracking_uri_default() -> None:
 
     importlib.reload(registry)
     assert (
-        os.environ.get("MLFLOW_TRACKING_URI", "http://127.0.0.1:5000")
+        os.environ.get("MLFLOW_TRACKING_URI", "http://127.0.0.1:5002")
         == registry.TRACKING_URI
     )
 

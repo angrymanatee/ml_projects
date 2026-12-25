@@ -36,7 +36,7 @@ class RunPodConfig:
     local_mlruns_dir: str = "mlruns"
     default_datasets: list[str] = field(default_factory=list)
     on_complete: str = "terminate"  # terminate | stop | keep
-    mlflow_port: int = 5000
+    mlflow_port: int = 5002
     ssh_key_path: str | None = (
         None  # e.g. ~/.ssh/id_ed25519; None uses SSH agent defaults
     )

@@ -3,8 +3,9 @@ set -euo pipefail
 
 REPO_ROOT="$(dirname "$(dirname "${BASH_SOURCE[0]}")")"
 MLFLOW_DIR="${MLFLOW_DIR:-/Volumes/Wokyis/ML/mlflow}"
-HOST="${1:-localhost}"
-PORT="${2:-5000}"
+HOST="${1:-0.0.0.0}"
+PORT="${2:-5002}"
+LAN_HOSTNAME="barad-dur.local"
 
 mkdir -p "${MLFLOW_DIR}"
 
@@ -21,4 +22,6 @@ exec uv run --project "${REPO_ROOT}" mlflow server \
     --backend-store-uri "sqlite:///${MLFLOW_DIR}/mlflow.db" \
     --artifacts-destination "${MLFLOW_DIR}/artifacts" \
     --host "${HOST}" \
-    --port "${PORT}"
+    --port "${PORT}" \
+    --allowed-hosts "localhost:*,127.0.0.1:*,${LAN_HOSTNAME}:*" \
+    --cors-allowed-origins "http://${LAN_HOSTNAME}:${PORT}"

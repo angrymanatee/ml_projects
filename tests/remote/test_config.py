@@ -23,7 +23,7 @@ def test_load_config_uses_defaults_when_no_yaml(
     monkeypatch.setenv("RUNPOD_API_KEY", "test_key")
     config = load_config(tmp_path / "nonexistent.yaml")
     assert config.on_complete == "terminate"
-    assert config.mlflow_port == 5000
+    assert config.mlflow_port == 5002
     assert config.default_datasets == []
     assert config.gpu_count == 1
 
