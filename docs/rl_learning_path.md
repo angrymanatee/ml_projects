@@ -142,7 +142,7 @@ Only PPO needs maze_bots. Stages 0–3 and DQN stay on toys; SAC may visit after
 | Piece | Where | Action |
 |---|---|---|
 | Env + launch patch | `simple_ppo_train.py:18,27,259-272`; `play_model.py:16,21,243-258`; `env_launch.py:193` | **Keep.** SB3's `VecEnv` is a fine interface |
-| `Float32ObsVecEnvWrapper`, `VecMonitor` | `simple_ppo_train.py:35-59,259` | **Keep.** Episode returns arrive in `info["episode"]` |
+| `GodotVecEnvWrapper` (`rl_godot/vec_env.py`), `VecMonitor` | `simple_ppo_train.py` | **Keep.** Episode returns arrive in `info["episode"]` |
 | `PPO(...)`, `.learn` | `simple_ppo_train.py:274-281,334-341` | **Replace** |
 | Hyperparameter logging from `model.*` | `simple_ppo_train.py:311-321` (`get_schedule_fn` at 318) | Replace with your config dataclass |
 | `MLflowWriter`, `set_logger` | `simple_ppo_train.py:62-84,328-333` | Call `mlflow.log_metrics` directly; **reuse SB3's metric names** so curves overlay |

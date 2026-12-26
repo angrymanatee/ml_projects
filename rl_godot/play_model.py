@@ -21,7 +21,7 @@ from stable_baselines3.common.vec_env import VecMonitor
 import rl_godot.env_launch  # noqa: F401 — patches StableBaselinesGodotEnv for user args
 from common.model_registry import TRACKING_URI
 from rl_godot.export_env import MAZE_BOTS_PATH_OPTION, ExportType, build_env
-from rl_godot.simple_ppo_train import Float32ObsVecEnvWrapper
+from rl_godot.vec_env import GodotVecEnvWrapper
 
 app = typer.Typer(add_completion=False)
 
@@ -241,7 +241,7 @@ def main(
         build_env(maze_bots_path, export_type)
 
     env = VecMonitor(
-        Float32ObsVecEnvWrapper(
+        GodotVecEnvWrapper(
             StableBaselinesGodotEnv(
                 env_path=env_path,
                 port=port,

@@ -21,42 +21,15 @@ from stable_baselines3.common.base_class import BaseAlgorithm
 from stable_baselines3.common.callbacks import BaseCallback
 from stable_baselines3.common.logger import HumanOutputFormat, KVWriter, Logger
 from stable_baselines3.common.utils import get_schedule_fn
-from stable_baselines3.common.vec_env import VecEnv, VecEnvWrapper, VecMonitor
-from stable_baselines3.common.vec_env.base_vec_env import VecEnvObs, VecEnvStepReturn
+from stable_baselines3.common.vec_env import VecMonitor
 
 import rl_godot.env_launch  # noqa: F401 — patches StableBaselinesGodotEnv for user args
 from common.git import get_branch, get_sha
 from common.model_registry import TRACKING_URI
 from rl_godot.export_env import MAZE_BOTS_PATH_OPTION, ExportType, build_env
+from rl_godot.vec_env import GodotVecEnvWrapper
 
 app = typer.Typer(add_completion=False)
-
-
-class Float32ObsVecEnvWrapper(VecEnvWrapper):
-    """Casts Dict-obs entries to float32.
-
-    `StableBaselinesGodotEnv` builds obs arrays with plain `np.array(v)` on
-    JSON-decoded Python floats, so they come back float64 regardless of the
-    declared (float32) observation_space dtype. PyTorch's MPS backend rejects
-    float64 tensors outright (`obs_as_tensor` does a bare `th.as_tensor`, no
-    dtype cast), so training on `--device mps` crashes on the first rollout
-    step without this.
-    """
-
-    def __init__(self, venv: VecEnv) -> None:
-        super().__init__(venv)
-
-    def reset(self) -> VecEnvObs:
-        return self._cast(self.venv.reset())
-
-    def step_wait(self) -> VecEnvStepReturn:
-        obs, rewards, dones, infos = self.venv.step_wait()
-        return self._cast(obs), rewards, dones, infos
-
-    @staticmethod
-    def _cast(obs: VecEnvObs) -> VecEnvObs:
-        assert isinstance(obs, dict)
-        return {key: value.astype(np.float32) for key, value in obs.items()}
 
 
 class MLflowWriter(KVWriter):
@@ -257,7 +230,7 @@ def main(
     # VecMonitor is what populates SB3's ep_info_buffer; without it the `rollout/`
     # block (ep_rew_mean) never prints, since SB3 only auto-wraps non-VecEnvs.
     env = VecMonitor(
-        Float32ObsVecEnvWrapper(
+        GodotVecEnvWrapper(
             StableBaselinesGodotEnv(
                 env_path=env_path,
                 port=port,

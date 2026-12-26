@@ -186,7 +186,7 @@ def test_both_model_path_and_run_id_rejected() -> None:
 
 class _FakeGodotVecEnv:
     """Minimal stand-in for StableBaselinesGodotEnv satisfying the VecEnv interface
-    that Float32ObsVecEnvWrapper/VecMonitor actually touch, so main() can run its
+    that GodotVecEnvWrapper/VecMonitor actually touch, so main() can run its
     rollout loop end to end without a real Godot process."""
 
     def __init__(self) -> None:
