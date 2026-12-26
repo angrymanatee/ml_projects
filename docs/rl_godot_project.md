@@ -6,7 +6,7 @@ environment. This project is Python-only; the game itself, its C#/GDScript RL br
 Godot-side `godot_rl_agents` addon all live in that other repo.
 
 **Status: interface verified end to end, including on RunPod; PPO learns to
-reach the goal on `GoStraightTrap`.** Held-out success rates are not recorded yet. Three phases so far:
+reach the goal on `GoStraightTrap` in 98% of held-out rounds.** Three phases so far:
 1. Local two-terminal wire-protocol check (Sync node + Python client).
 2. Exported Godot binary, Python launches it directly (`--env-path`, one terminal).
 3. Same check running entirely on a RunPod CPU pod (`remote godot run`).
@@ -273,12 +273,27 @@ with `PPO.load(<downloaded path>)`. The env isn't in the zip, so a reloaded mode
 
 ### Speed
 
-Godot runs in **real time** unless told otherwise: 60 physics ticks/s, or 7.5 decisions/s per
-env. `--speedup N` raises the tick rate and time scale together. `--framerate N` passes
-`--fixed-fps N`, which stops Godot pacing frames to the clock. Both need `--env-path`.
+By default Godot paces itself to the clock: 60 physics ticks/s, or 7.5 decisions/s per env.
+Launches with `--env-path` turn that off by passing `--fixed-fps 60`, which still simulates 1/60 s
+per frame but doesn't wait between frames. `--framerate N` changes the rate. `--speedup N` keeps
+pacing but raises the tick rate and time scale together, so `--speedup 1` is real time.
+
+**Use `--parallel 8 --n-steps 256 --device cpu` on the 10-core Mac.** More processes are slower,
+probably because each Godot instance busy-waits for its next action. Measured 2026-12-25:
+
+| Envs | Setting | Device | Training steps/s |
+|---|---|---|---|
+| 32 | real time (September runs) | MPS | ~155 |
+| 32 | `--framerate 60` | CPU | 359 |
+| 32 | `--speedup 32` | CPU | 361 |
+| **8** | **`--framerate 60`** | **CPU** | **~1,500** |
+| 8 | `--speedup 32` | CPU | 1,008 |
+| 8 | `--framerate 60` | MPS | 667 |
 
 `rl_godot/speed_check.py` plays the same episodes in real time and at a given setting and
-reports the first step where they differ.
+reports the first step where they differ. `--framerate 60`, `--speedup 8` and `--speedup 32` all
+matched real time exactly over 400 decisions and 32 episodes. Rounds time out after 450 decisions
+at each of them.
 
 **Any `Timer` that affects gameplay must use the physics callback (`process_callback = 0`).**
 Godot's default idle callback fires at most once per rendered frame, so at high speed such a
@@ -316,6 +331,36 @@ uv run python -m rl_godot.evaluate_model --run-id <id> \
 Seeds below 10000 are rejected, because training uses them. Every env contributes the same number
 of episodes (`--episodes-per-env`, default 10), since stopping after a fixed number of steps would
 over-count short, mostly winning episodes.
+
+## SB3 baseline
+
+The bar for a from-scratch PPO. Recorded 2026-12-25 in MLflow experiment `GodotMazeBots_Baseline`:
+200k steps per seed, SB3 default hyperparameters apart from `--n-steps`, and 320 held-out episodes
+per seed on the same layouts. MLProjects `8efd530`, maze_bots `8870ccc`, step penalty 0.1.
+
+| Seed | Success | Death | Timeout | Mean return | Decisions per win |
+|---|---|---|---|---|---|
+| 0 | 98.4% | 0.9% | 0.6% | 17.19 | 15.9 |
+| 100 | 97.2% | 1.9% | 0.9% | 16.83 | 15.7 |
+| 200 | 99.1% | 0.9% | 0.0% | 17.49 | 15.4 |
+| 300 | 98.1% | 1.9% | 0.0% | 17.39 | 15.6 |
+| 400 | 98.1% | 1.6% | 0.3% | 17.24 | 15.6 |
+| **Mean ± SD** | **98.2 ± 0.7%** | 1.4 ± 0.5% | 0.4 ± 0.4% | 17.23 ± 0.25 | 15.6 ± 0.2 |
+
+Success is close to its ceiling, so compare decisions per win and learning speed as well. The
+September runs used 32 envs and 64 steps each, so they aren't directly comparable.
+
+To reproduce, for each seed in 0, 100, 200, 300, 400:
+
+```bash
+uv run python -m rl_godot.simple_ppo_train \
+  --env-path /Users/sauron/GodotProjects/maze_bots/build/macos/MazeBots \
+  --map GoStraightTrap --layout-config layout_GoStraightTrap \
+  --parallel 8 --n-steps 256 --total-timesteps 200000 --device cpu \
+  --seed <seed> --experiment GodotMazeBots_Baseline
+```
+
+Then run `evaluate_model` as above with its default seed, 8 envs and 40 episodes per env.
 
 ## `rl_godot/play_model.py`
 
