@@ -6,7 +6,6 @@ Run with:
 
 from __future__ import annotations
 
-import hashlib
 import sys
 import tempfile
 from pathlib import Path
@@ -27,6 +26,7 @@ import rl_godot.env_launch  # noqa: F401 — patches StableBaselinesGodotEnv for
 from common.git import get_branch, get_sha
 from common.model_registry import TRACKING_URI
 from rl_godot.export_env import MAZE_BOTS_PATH_OPTION, ExportType, build_env
+from rl_godot.maze_bots_config import config_params, require_config_exists
 from rl_godot.vec_env import GodotVecEnvWrapper
 
 app = typer.Typer(add_completion=False)
@@ -69,21 +69,6 @@ def log_model_to_mlflow(model: BaseAlgorithm, artifact_path: str) -> None:
         path = Path(tmp) / "ppo_model.zip"
         model.save(path)
         mlflow.log_artifact(str(path), artifact_path=artifact_path)
-
-
-def _layout_config_digest(maze_bots_path: Path, layout_config: str | None) -> str:
-    """SHA-256 of the layout config's contents, or "none" when scene defaults are used.
-
-    The layout distribution depends on this file's contents, so the seed alone does not
-    identify a training distribution -- without the digest a checkpoint exists whose
-    layouts cannot be reconstructed.
-    """
-    if layout_config is None:
-        return "none"
-    path = maze_bots_path / "configs" / f"{layout_config}.cfg"
-    if not path.is_file():
-        return "missing"
-    return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
 class MLflowCheckpointCallback(BaseCallback):
@@ -164,8 +149,25 @@ def main(
         0,
         "--seed",
         help="Base env seed. Worker p launches with seed + p, and each episode's layout "
-        "is derived from it, so this selects the training layout distribution. Use a "
-        "disjoint band (e.g. 10000+) for held-out evaluation.",
+        "is derived from it, so this selects the training layout distribution. Also "
+        "seeds PPO. Runs to be compared need seeds at least --parallel apart, or their "
+        "workers share layouts. Use a disjoint band (e.g. 10000+) for held-out "
+        "evaluation.",
+    ),
+    speedup: int | None = typer.Option(
+        None,
+        "--speedup",
+        min=1,
+        help="Godot speedup multiplier: raises the physics tick rate and time scale "
+        "together. Unset means real time. Requires --env-path.",
+    ),
+    framerate: int | None = typer.Option(
+        None,
+        "--framerate",
+        min=1,
+        help="Run Godot with --fixed-fps at this rate, which simulates frames as fast "
+        "as the machine allows instead of pacing them to the clock. Requires "
+        "--env-path.",
     ),
     build: bool = typer.Option(
         True,
@@ -223,6 +225,12 @@ def main(
         raise typer.BadParameter("--layout-config requires --env-path")
     if layout_seed is not None and env_path is None:
         raise typer.BadParameter("--layout-seed requires --env-path")
+    if speedup is not None and env_path is None:
+        raise typer.BadParameter("--speedup requires --env-path")
+    if framerate is not None and env_path is None:
+        raise typer.BadParameter("--framerate requires --env-path")
+    require_config_exists(maze_bots_path, rl_config, "--rl-config")
+    require_config_exists(maze_bots_path, layout_config, "--layout-config")
 
     if build and env_path is not None:
         build_env(maze_bots_path, export_type)
@@ -240,6 +248,8 @@ def main(
                 seed=seed,
                 layout_config=layout_config,
                 layout_seed=layout_seed,
+                speedup=speedup,
+                framerate=framerate,
             )
         )
     )
@@ -250,6 +260,7 @@ def main(
         n_steps=n_steps,
         device=device,
         learning_rate=learning_rate,
+        seed=seed,
         verbose=1,
     )
 
@@ -271,10 +282,11 @@ def main(
                 "num_envs": env.num_envs,
                 "env_path": env_path or "editor",
                 "seed": seed,
-                "layout_config": layout_config or "scene-defaults",
-                "layout_config_sha256": _layout_config_digest(
-                    maze_bots_path, layout_config
-                ),
+                "map": map_name or "GoStraight",
+                **config_params(maze_bots_path, rl_config, layout_config),
+                "maze_bots_sha": get_sha(repo=maze_bots_path),
+                "speedup": speedup or "default",
+                "framerate": framerate or "default",
                 "layout_seed": (
                     layout_seed if layout_seed is not None else "per-episode"
                 ),

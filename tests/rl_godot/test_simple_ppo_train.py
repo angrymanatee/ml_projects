@@ -1,3 +1,4 @@
+import hashlib
 from pathlib import Path
 from typing import Any, cast
 from unittest.mock import patch
@@ -7,6 +8,7 @@ import numpy as np
 import pytest
 from typer.testing import CliRunner
 
+from rl_godot.maze_bots_config import config_params
 from rl_godot.simple_ppo_train import (
     MLflowCheckpointCallback,
     MLflowWriter,
@@ -200,3 +202,87 @@ def test_seed_reaches_the_env_constructor(tmp_path: Path) -> None:
     kwargs = mock_env_cls.call_args.kwargs
     assert kwargs["seed"] == 10000
     assert kwargs["layout_config"] == "layout_GoStraightTrap"
+
+
+def make_checkout(tmp_path: Path) -> Path:
+    """A stand-in maze_bots checkout holding only its config files."""
+    configs = tmp_path / "maze_bots" / "configs"
+    configs.mkdir(parents=True)
+    (configs / "rl_config.cfg").write_text("default sensors")
+    (configs / "layout_a.cfg").write_text("layout a")
+    return configs.parent
+
+
+def test_speed_flags_reach_the_env_constructor(tmp_path: Path) -> None:
+    with patch("rl_godot.simple_ppo_train.StableBaselinesGodotEnv") as mock_env_cls:
+        mock_env_cls.side_effect = RuntimeError("stop after construction")
+        runner.invoke(
+            app,
+            [
+                "--env-path",
+                str(tmp_path / "MazeBots"),
+                "--no-build",
+                "--speedup",
+                "8",
+                "--framerate",
+                "60",
+            ],
+        )
+    kwargs = mock_env_cls.call_args.kwargs
+    assert kwargs["speedup"] == 8
+    assert kwargs["framerate"] == 60
+
+
+@pytest.mark.parametrize("flag", ["--speedup", "--framerate"])
+def test_speed_flags_require_env_path(flag: str) -> None:
+    with patch("rl_godot.simple_ppo_train.StableBaselinesGodotEnv") as mock_env_cls:
+        result = runner.invoke(app, [flag, "8"])
+    assert result.exit_code == 2
+    mock_env_cls.assert_not_called()
+
+
+@pytest.mark.parametrize("flag", ["--rl-config", "--layout-config"])
+def test_missing_config_is_rejected(flag: str, tmp_path: Path) -> None:
+    checkout = make_checkout(tmp_path)
+    with patch("rl_godot.simple_ppo_train.StableBaselinesGodotEnv") as mock_env_cls:
+        result = runner.invoke(
+            app,
+            ["--env-path", "x", "--no-build", "--maze-bots-path", str(checkout)]
+            + [flag, "typo"],
+        )
+    assert result.exit_code == 2
+    mock_env_cls.assert_not_called()
+
+
+def test_missing_checkout_is_allowed(tmp_path: Path) -> None:
+    # A RunPod pod has the exported binary but no maze_bots checkout.
+    with patch("rl_godot.simple_ppo_train.StableBaselinesGodotEnv") as mock_env_cls:
+        mock_env_cls.side_effect = RuntimeError("stop after construction")
+        runner.invoke(
+            app,
+            ["--env-path", "x", "--no-build", "--rl-config", "no_rays"]
+            + ["--maze-bots-path", str(tmp_path / "absent")],
+        )
+    mock_env_cls.assert_called_once()
+
+
+def test_unset_configs_log_the_defaults(tmp_path: Path) -> None:
+    params = config_params(make_checkout(tmp_path), rl_config=None, layout_config=None)
+    assert params == {
+        "rl_config": "rl_config",
+        "rl_config_sha256": hashlib.sha256(b"default sensors").hexdigest(),
+        "layout_config": "scene-defaults",
+        "layout_config_sha256": "none",
+    }
+
+
+def test_named_configs_log_their_digest(tmp_path: Path) -> None:
+    params = config_params(make_checkout(tmp_path), None, layout_config="layout_a")
+    assert params["layout_config"] == "layout_a"
+    assert params["layout_config_sha256"] == hashlib.sha256(b"layout a").hexdigest()
+
+
+def test_absent_checkout_logs_missing_digest(tmp_path: Path) -> None:
+    params = config_params(tmp_path / "absent", None, layout_config="layout_a")
+    assert params["rl_config_sha256"] == "missing"
+    assert params["layout_config_sha256"] == "missing"
