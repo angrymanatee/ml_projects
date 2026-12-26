@@ -27,8 +27,11 @@ def ended_info(outcome: str) -> dict[str, Any]:
 class FakeGodotVecEnv(VecEnv):
     """Behaves like StableBaselinesGodotEnv: float64 obs, and `seed` raises."""
 
-    def __init__(self, infos: list[dict[str, Any]]) -> None:
+    def __init__(
+        self, infos: list[dict[str, Any]], dones: list[bool] | None = None
+    ) -> None:
         self.infos = infos
+        self.dones = dones or [bool(info) for info in infos]
         super().__init__(len(infos), OBSERVATION_SPACE, ACTION_SPACE)
 
     def _observation(self) -> dict[str, np.ndarray]:
@@ -41,7 +44,7 @@ class FakeGodotVecEnv(VecEnv):
         pass
 
     def step_wait(self) -> Any:
-        dones = np.array([bool(info) for info in self.infos])
+        dones = np.array(self.dones)
         rewards = np.zeros(self.num_envs, dtype=np.float32)
         return self._observation(), rewards, dones, self.infos
 
@@ -124,3 +127,11 @@ def test_only_timeouts_bootstrap(monkeypatch: pytest.MonkeyPatch) -> None:
     np.testing.assert_allclose(
         model.rollout_buffer.rewards.reshape(-1), [0.99, 0.0, 0.0], rtol=1e-6
     )
+
+
+def test_episode_end_without_an_outcome_is_an_error() -> None:
+    # A maze_bots build from before outcomes were reported: SB3 would train happily and
+    # treat every timeout as a true ending.
+    env = GodotVecEnvWrapper(FakeGodotVecEnv([{}, {}], dones=[False, True]))
+    with pytest.raises(RuntimeError, match="re-export maze_bots"):
+        env.step(np.zeros((2, 2)))

@@ -215,7 +215,7 @@ class _FakeGodotVecEnv:
         obs = {"goalbearing": np.zeros((1, 3), dtype=np.float64)}
         rewards = np.array([1.0], dtype=np.float32)
         dones = np.array([True])
-        infos = [{}]
+        infos = [{"outcome": "Won", "terminal_observation": {"goalbearing": [0.0] * 3}}]
         return obs, rewards, dones, infos
 
     def close(self) -> None:

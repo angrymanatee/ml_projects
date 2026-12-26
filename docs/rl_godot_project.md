@@ -292,7 +292,7 @@ probably because each Godot instance busy-waits for its next action. Measured 20
 
 `rl_godot/speed_check.py` plays the same episodes in real time and at a given setting and
 reports the first step where they differ. `--framerate 60`, `--speedup 8` and `--speedup 32` all
-matched real time exactly over 400 decisions and 32 episodes. Rounds time out after 450 decisions
+matched real time to within 1e-4 over 400 decisions and 32 episodes, on one env and seed. Rounds time out after 450 decisions
 at each of them.
 
 **Any `Timer` that affects gameplay must use the physics callback (`process_callback = 0`).**
@@ -310,13 +310,27 @@ On the step an episode ends, maze_bots sends an `info` dict; on other steps it i
 | `terminal_observation` | The last observation before the round reset |
 
 `rl_godot/vec_env.py` adds `is_success`, which SB3 logs as `rollout/success_rate`.
-`env.reset()` returns the current observation but does **not** restart Godot's episode.
+An episode that ends with no `outcome` raises, because the binary predates this and would train
+on timeouts as if they were real endings. Re-export maze_bots to fix it.
+
+`env.reset()` returns the current observation but does **not** restart Godot's episode. If a round
+happens to end during the reset, the next step reports it.
 
 ### Reproducibility
 
 `--seed` seeds both the layouts and PPO. Worker `p` uses `seed + p`, so runs to be compared need
 seeds at least `--parallel` apart. Each run logs its map, both config names and digests, the
-maze_bots SHA and the speed settings. A config name with no file behind it is rejected.
+maze_bots SHA and the speed settings.
+
+Exporting through MLProjects writes `build_info.json` beside the binary, with the maze_bots SHA and
+the digest of every config. The logged values come from there, so they describe the binary that ran
+even with `--no-build`. A binary exported by hand has no stamp and logs its SHA as `unverified`.
+
+These are rejected, because Godot would only log a warning and carry on with other settings:
+
+- a config name that isn't in the build
+- a layout config written for a different map than `--map`
+- training seeds that reach 10000, which are kept for evaluation
 
 ## `rl_godot/evaluate_model.py`
 
@@ -325,11 +339,12 @@ Scores a run's model on held-out layouts and logs `heldout/*` metrics to that sa
 ```bash
 uv run python -m rl_godot.evaluate_model --run-id <id> \
   --env-path /Users/sauron/GodotProjects/maze_bots/build/macos/MazeBots \
-  --map GoStraightTrap --layout-config layout_GoStraightTrap_eval
+  --layout-config layout_GoStraightTrap_eval
 ```
 
-Seeds below 10000 are rejected, because training uses them. Every env contributes the same number
-of episodes (`--episodes-per-env`, default 10), since stopping after a fixed number of steps would
+The map and sensor config default to the run's own, and a different one is rejected. The setup is
+stored on the run as `heldout_*` tags. Seeds below 10000 are rejected, because training uses them. Every env contributes the same number
+of episodes (`--episodes-per-env`, default 40), since stopping after a fixed number of steps would
 over-count short, mostly winning episodes.
 
 ## SB3 baseline
@@ -337,6 +352,7 @@ over-count short, mostly winning episodes.
 The bar for a from-scratch PPO. Recorded 2026-12-25 in MLflow experiment `GodotMazeBots_Baseline`:
 200k steps per seed, SB3 default hyperparameters apart from `--n-steps`, and 320 held-out episodes
 per seed on the same layouts. MLProjects `8efd530`, maze_bots `8870ccc`, step penalty 0.1.
+Retraining seed 0 on maze_bots `9aaa5c9` gave identical metrics.
 
 | Seed | Success | Death | Timeout | Mean return | Decisions per win |
 |---|---|---|---|---|---|
@@ -350,14 +366,15 @@ per seed on the same layouts. MLProjects `8efd530`, maze_bots `8870ccc`, step pe
 Success is close to its ceiling, so compare decisions per win and learning speed as well. The
 September runs used 32 envs and 64 steps each, so they aren't directly comparable.
 
-To reproduce, for each seed in 0, 100, 200, 300, 400:
+To reproduce, for each seed in 0, 100, 200, 300, 400, with maze_bots at `8870ccc` or later:
 
 ```bash
 uv run python -m rl_godot.simple_ppo_train \
   --env-path /Users/sauron/GodotProjects/maze_bots/build/macos/MazeBots \
   --map GoStraightTrap --layout-config layout_GoStraightTrap \
   --parallel 8 --n-steps 256 --total-timesteps 200000 --device cpu \
-  --seed <seed> --experiment GodotMazeBots_Baseline
+  --checkpoint-freq 50000 --seed <seed> \
+  --experiment GodotMazeBots_Baseline --run-name sb3-baseline-seed<seed>
 ```
 
 Then run `evaluate_model` as above with its default seed, 8 envs and 40 episodes per env.

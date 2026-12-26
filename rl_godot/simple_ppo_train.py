@@ -27,8 +27,15 @@ from common.model_registry import TRACKING_URI
 
 # Importing env_launch also patches StableBaselinesGodotEnv for user args.
 from rl_godot.env_launch import resolve_framerate
+from rl_godot.evaluation import HELD_OUT_SEED_START
 from rl_godot.export_env import MAZE_BOTS_PATH_OPTION, ExportType, build_env
-from rl_godot.maze_bots_config import config_params, require_config_exists
+from rl_godot.maze_bots_config import (
+    DEFAULT_MAP,
+    config_params,
+    load_build_info,
+    require_config_exists,
+    require_layout_matches_map,
+)
 from rl_godot.vec_env import GodotVecEnvWrapper
 
 app = typer.Typer(add_completion=False)
@@ -234,11 +241,17 @@ def main(
         raise typer.BadParameter("--framerate requires --env-path")
     if env_path is not None:
         framerate = resolve_framerate(speedup, framerate)
-    require_config_exists(maze_bots_path, rl_config, "--rl-config")
-    require_config_exists(maze_bots_path, layout_config, "--layout-config")
+    if seed + n_parallel > HELD_OUT_SEED_START:
+        raise typer.BadParameter(
+            f"--seed: env seeds from {HELD_OUT_SEED_START} are reserved for evaluation"
+        )
 
     if build and env_path is not None:
         build_env(maze_bots_path, export_type)
+    build_info = load_build_info(env_path, maze_bots_path)
+    require_config_exists(build_info, rl_config, "--rl-config")
+    require_config_exists(build_info, layout_config, "--layout-config")
+    require_layout_matches_map(build_info, layout_config, map_name)
 
     # VecMonitor is what populates SB3's ep_info_buffer; without it the `rollout/`
     # block (ep_rew_mean) never prints, since SB3 only auto-wraps non-VecEnvs.
@@ -287,9 +300,9 @@ def main(
                 "num_envs": env.num_envs,
                 "env_path": env_path or "editor",
                 "seed": seed,
-                "map": map_name or "GoStraight",
-                **config_params(maze_bots_path, rl_config, layout_config),
-                "maze_bots_sha": get_sha(repo=maze_bots_path),
+                "map": map_name or DEFAULT_MAP,
+                **config_params(build_info, rl_config, layout_config),
+                "maze_bots_sha": build_info.maze_bots_sha,
                 "speedup": speedup or "default",
                 "framerate": framerate or "default",
                 "layout_seed": (

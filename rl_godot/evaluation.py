@@ -8,6 +8,9 @@ from typing import Any, Protocol
 import numpy as np
 from stable_baselines3.common.vec_env import VecEnv
 
+# Env seeds from here up are for evaluation only; the trainer rejects them.
+HELD_OUT_SEED_START = 10_000
+
 
 class Policy(Protocol):
     """Anything that maps batched observations to batched actions.

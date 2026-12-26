@@ -7,6 +7,8 @@ from pathlib import Path
 
 import typer
 
+from rl_godot.maze_bots_config import write_build_info
+
 app = typer.Typer(add_completion=False)
 
 
@@ -54,7 +56,9 @@ def build_env(maze_bots_path: Path, export_type: ExportType) -> Path:
         [str(export_script), export_type, target], check=True, cwd=maze_bots_path
     )
 
-    return maze_bots_path / relative_binary
+    binary = maze_bots_path / relative_binary
+    write_build_info(maze_bots_path, binary)
+    return binary
 
 
 @app.command()

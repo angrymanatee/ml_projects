@@ -34,6 +34,15 @@ class GodotVecEnvWrapper(VecEnvWrapper):
     def step_wait(self) -> VecEnvStepReturn:
         """Return the step results with float32 observations and SB3-ready infos."""
         obs, rewards, dones, infos = self.venv.step_wait()
+        if any(
+            done and "outcome" not in info
+            for done, info in zip(dones, infos, strict=True)
+        ):
+            raise RuntimeError(
+                "an episode ended without saying how, so timeouts can't be told apart "
+                "from real endings; re-export maze_bots from a version that reports "
+                "outcomes"
+            )
         return self._cast(obs), rewards, dones, [self._convert(info) for info in infos]
 
     def seed(self, seed: int | None = None) -> list[None]:
