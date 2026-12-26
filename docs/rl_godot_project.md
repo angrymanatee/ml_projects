@@ -1,12 +1,12 @@
 # RL-Godot — Project Reference
 
-Reinforcement-learning interface between this repo and `maze_bots` — a separate Godot 4.7
+Reinforcement-learning interface between this repo and `maze_bots` — a separate Godot 4.8
 (Mono/C#) project at `/Users/sauron/GodotProjects/maze_bots`, purpose-built as an RL training
 environment. This project is Python-only; the game itself, its C#/GDScript RL bridge, and the
 Godot-side `godot_rl_agents` addon all live in that other repo.
 
-**Status: interface verified end to end, including on RunPod; PPO trains but doesn't learn
-anything useful yet.** Three phases so far:
+**Status: interface verified end to end, including on RunPod; PPO learns to
+reach the goal on `GoStraightTrap`.** Held-out success rates are not recorded yet. Three phases so far:
 1. Local two-terminal wire-protocol check (Sync node + Python client).
 2. Exported Godot binary, Python launches it directly (`--env-path`, one terminal).
 3. Same check running entirely on a RunPod CPU pod (`remote godot run`).
@@ -271,6 +271,52 @@ SB3 has no MLflow model flavor, so these are plain artifacts, not registered mod
 with `PPO.load(<downloaded path>)`. The env isn't in the zip, so a reloaded model needs
 `set_env()` before further training.
 
+### Speed
+
+Godot runs in **real time** unless told otherwise: 60 physics ticks/s, or 7.5 decisions/s per
+env. `--speedup N` raises the tick rate and time scale together. `--framerate N` passes
+`--fixed-fps N`, which stops Godot pacing frames to the clock. Both need `--env-path`.
+
+`rl_godot/speed_check.py` plays the same episodes in real time and at a given setting and
+reports the first step where they differ.
+
+**Any `Timer` that affects gameplay must use the physics callback (`process_callback = 0`).**
+Godot's default idle callback fires at most once per rendered frame, so at high speed such a
+timer runs slow relative to the game.
+
+### How episodes end
+
+On the step an episode ends, maze_bots sends an `info` dict; on other steps it is empty.
+
+| Key | Meaning |
+|---|---|
+| `outcome` | `Won`, `Died` or `TimedOut` |
+| `TimeLimit.truncated` | True only for `TimedOut`, so SB3 bootstraps the value there |
+| `terminal_observation` | The last observation before the round reset |
+
+`rl_godot/vec_env.py` adds `is_success`, which SB3 logs as `rollout/success_rate`.
+`env.reset()` returns the current observation but does **not** restart Godot's episode.
+
+### Reproducibility
+
+`--seed` seeds both the layouts and PPO. Worker `p` uses `seed + p`, so runs to be compared need
+seeds at least `--parallel` apart. Each run logs its map, both config names and digests, the
+maze_bots SHA and the speed settings. A config name with no file behind it is rejected.
+
+## `rl_godot/evaluate_model.py`
+
+Scores a run's model on held-out layouts and logs `heldout/*` metrics to that same run:
+
+```bash
+uv run python -m rl_godot.evaluate_model --run-id <id> \
+  --env-path /Users/sauron/GodotProjects/maze_bots/build/macos/MazeBots \
+  --map GoStraightTrap --layout-config layout_GoStraightTrap_eval
+```
+
+Seeds below 10000 are rejected, because training uses them. Every env contributes the same number
+of episodes (`--episodes-per-env`, default 10), since stopping after a fixed number of steps would
+over-count short, mostly winning episodes.
+
 ## `rl_godot/play_model.py`
 
 Loads a trained policy and runs it against a **visible** Godot window, so you can watch what it
@@ -301,8 +347,7 @@ e.g. `checkpoints/step_000005000/ppo_model.zip` for an intermediate snapshot (th
 Takes the same `--env-path` / `--build` /
 `--rl-config` / `--map` / `--device` options as the other launchers, plus `--n-steps`,
 `--stochastic` (sample instead of taking the deterministic action), and `--speedup` (default `1`,
-i.e. real time — `simple_ppo_train` leaves it unset so training runs as fast as the engine will
-go). `--parallel` has no equivalent: it forces one env, since watching N windows defeats the point.
+i.e. real time). `--parallel` has no equivalent: it forces one env, since watching N windows defeats the point.
 No MLflow run is started; `--run-id` only *reads* a model.
 
 **The `--rl-config` you play under must have the same sensor settings as the config the policy was
@@ -372,7 +417,7 @@ The directory is `rl_godot/`, not `godot_rl/` — this repo's `pyproject.toml` s
 `pythonpath = ["."]`, so a top-level `godot_rl/` directory would shadow the installed `godot_rl`
 package on `sys.path`.
 
-## Not yet designed
+## What's next
 
-Reward shaping and hyperparameter tuning that make PPO actually learn the task — `simple_ppo_train`
-runs end to end and logs models, but the resulting policy is no good yet.
+A runner-vs-defender game with a from-scratch PPO: see
+[`superpowers/specs/2026-12-25-maze-chase-design.md`](superpowers/specs/2026-12-25-maze-chase-design.md).

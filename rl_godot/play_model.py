@@ -193,8 +193,7 @@ def main(
         1,
         "--speedup",
         help="Godot engine speedup multiplier. Default 1 (real time) so a human "
-        "can actually watch; simple_ppo_train.py leaves this unset to run as fast "
-        "as possible instead.",
+        "can actually watch.",
     ),
     n_steps: int = typer.Option(
         1000,

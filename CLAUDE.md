@@ -16,7 +16,7 @@ See [`docs/store_sales_project.md`](docs/store_sales_project.md) for the full pr
 
 ## Environment
 
-Managed with `uv`. Python 3.14, PyTorch 2.12 with MPS (Metal) backend on Apple Silicon.
+Managed with `uv`. Python 3.14, PyTorch 2.16 with MPS (Metal) backend on Apple Silicon.
 
 ```bash
 uv run python   # run a script
@@ -51,7 +51,7 @@ except Exception:
 ## Stack
 
 - Python 3.14, managed via `.python-version`
-- PyTorch 2.12 + torchvision + torchaudio (MPS-enabled, no separate metal variant needed)
+- PyTorch 2.16 + torchvision + torchaudio (MPS-enabled, no separate metal variant needed)
 - Dependencies in `pyproject.toml`, locked in `uv.lock`
 
 ## Python Conventions
