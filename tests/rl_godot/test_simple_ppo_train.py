@@ -286,3 +286,28 @@ def test_absent_checkout_logs_missing_digest(tmp_path: Path) -> None:
     params = config_params(tmp_path / "absent", None, layout_config="layout_a")
     assert params["rl_config_sha256"] == "missing"
     assert params["layout_config_sha256"] == "missing"
+
+
+@pytest.mark.parametrize(
+    ("args", "speedup", "framerate"),
+    [
+        ([], None, 60),
+        (["--speedup", "1"], 1, None),
+        (["--framerate", "30"], None, 30),
+    ],
+)
+def test_launched_godot_is_not_paced_to_the_clock(
+    args: list[str], speedup: int | None, framerate: int | None
+) -> None:
+    with patch("rl_godot.simple_ppo_train.StableBaselinesGodotEnv") as mock_env_cls:
+        mock_env_cls.side_effect = RuntimeError("stop after construction")
+        runner.invoke(app, ["--env-path", "x", "--no-build", *args])
+    assert mock_env_cls.call_args.kwargs["speedup"] == speedup
+    assert mock_env_cls.call_args.kwargs["framerate"] == framerate
+
+
+def test_editor_mode_leaves_framerate_unset() -> None:
+    with patch("rl_godot.simple_ppo_train.StableBaselinesGodotEnv") as mock_env_cls:
+        mock_env_cls.side_effect = RuntimeError("stop after construction")
+        runner.invoke(app, [])
+    assert mock_env_cls.call_args.kwargs["framerate"] is None

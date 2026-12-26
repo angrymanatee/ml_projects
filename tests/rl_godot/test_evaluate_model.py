@@ -58,10 +58,15 @@ def test_defaults_use_held_out_seeds(
     assert invoke(*checkout, "--layout-config", "layout_a", "--speedup", "8") == 0
     kwargs = mocks["StableBaselinesGodotEnv"].call_args.kwargs
     assert kwargs["seed"] == 10000
-    assert kwargs["n_parallel"] == 32
+    assert kwargs["n_parallel"] == 8
     assert kwargs["layout_config"] == "layout_a"
     assert kwargs["speedup"] == 8
-    assert mocks["evaluate_policy"].call_args.args[2] == 10
+    assert mocks["evaluate_policy"].call_args.args[2] == 40
+
+
+def test_evaluation_is_not_paced_to_the_clock(mocks: dict[str, MagicMock]) -> None:
+    assert invoke() == 0
+    assert mocks["StableBaselinesGodotEnv"].call_args.kwargs["framerate"] == 60
 
 
 def test_training_seed_band_is_rejected(mocks: dict[str, MagicMock]) -> None:

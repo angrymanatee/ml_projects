@@ -16,8 +16,10 @@ from mlflow.tracking import MlflowClient
 from stable_baselines3 import PPO
 from stable_baselines3.common.vec_env import VecMonitor
 
-import rl_godot.env_launch  # noqa: F401 — patches StableBaselinesGodotEnv for user args
 from common.model_registry import TRACKING_URI
+
+# Importing env_launch also patches StableBaselinesGodotEnv for user args.
+from rl_godot.env_launch import resolve_framerate
 from rl_godot.evaluation import evaluate_policy, summarize
 from rl_godot.export_env import MAZE_BOTS_PATH_OPTION, ExportType, build_env
 from rl_godot.maze_bots_config import require_config_exists
@@ -49,8 +51,8 @@ def main(
     maze_bots_path: Path = MAZE_BOTS_PATH_OPTION,
     export_type: ExportType = ExportType.DEBUG,
     port: int = typer.Option(11008, "--port"),
-    n_parallel: int = typer.Option(32, "--parallel", min=1),
-    episodes_per_env: int = typer.Option(10, "--episodes-per-env", min=1),
+    n_parallel: int = typer.Option(8, "--parallel", min=1),
+    episodes_per_env: int = typer.Option(40, "--episodes-per-env", min=1),
     seed: int = typer.Option(
         HELD_OUT_SEED_START,
         "--seed",
@@ -89,7 +91,7 @@ def main(
                 rl_config=rl_config,
                 layout_config=layout_config,
                 speedup=speedup,
-                framerate=framerate,
+                framerate=resolve_framerate(speedup, framerate),
             )
         )
     )

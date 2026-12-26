@@ -49,6 +49,21 @@ from godot_rl.core.utils import convert_macos_path
 _LAUNCHED_PROCESSES: list[subprocess.Popen] = []
 _TERMINATE_TIMEOUT_SECONDS = 5.0
 
+# One rendered frame per 60 Hz physics tick. speed_check found this plays out exactly
+# as real time does, and it trained faster than any --speedup value tried.
+UNPACED_FRAMERATE = 60
+
+
+def resolve_framerate(speedup: int | None, framerate: int | None) -> int | None:
+    """Return the --fixed-fps value for a headless run launched from here.
+
+    Defaults to running as fast as possible. An explicit `speedup` keeps Godot paced
+    to the clock, so `speedup=1` means real time.
+    """
+    if framerate is None and speedup is None:
+        return UNPACED_FRAMERATE
+    return framerate
+
 
 def _terminate_launched_process(proc: subprocess.Popen) -> None:
     """Terminate one launched Godot process (and its process group), if still alive.

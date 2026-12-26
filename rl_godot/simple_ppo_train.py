@@ -22,9 +22,11 @@ from stable_baselines3.common.logger import HumanOutputFormat, KVWriter, Logger
 from stable_baselines3.common.utils import get_schedule_fn
 from stable_baselines3.common.vec_env import VecMonitor
 
-import rl_godot.env_launch  # noqa: F401 — patches StableBaselinesGodotEnv for user args
 from common.git import get_branch, get_sha
 from common.model_registry import TRACKING_URI
+
+# Importing env_launch also patches StableBaselinesGodotEnv for user args.
+from rl_godot.env_launch import resolve_framerate
 from rl_godot.export_env import MAZE_BOTS_PATH_OPTION, ExportType, build_env
 from rl_godot.maze_bots_config import config_params, require_config_exists
 from rl_godot.vec_env import GodotVecEnvWrapper
@@ -113,7 +115,8 @@ def main(
         "--parallel",
         min=1,
         help="Number of parallel envs. Requires --env-path; binds ports "
-        "[--port, --port + parallel - 1].",
+        "[--port, --port + parallel - 1]. Keep it below the core count: Godot "
+        "busy-waits for actions, so on 10 cores 32 envs run far slower than 8.",
     ),
     rl_config: str | None = typer.Option(
         None,
@@ -159,15 +162,15 @@ def main(
         "--speedup",
         min=1,
         help="Godot speedup multiplier: raises the physics tick rate and time scale "
-        "together. Unset means real time. Requires --env-path.",
+        "together, paced to the clock. 1 is real time. Requires --env-path.",
     ),
     framerate: int | None = typer.Option(
         None,
         "--framerate",
         min=1,
         help="Run Godot with --fixed-fps at this rate, which simulates frames as fast "
-        "as the machine allows instead of pacing them to the clock. Requires "
-        "--env-path.",
+        "as the machine allows instead of pacing them to the clock. Defaults to 60 "
+        "with --env-path, unless --speedup is given.",
     ),
     build: bool = typer.Option(
         True,
@@ -229,6 +232,8 @@ def main(
         raise typer.BadParameter("--speedup requires --env-path")
     if framerate is not None and env_path is None:
         raise typer.BadParameter("--framerate requires --env-path")
+    if env_path is not None:
+        framerate = resolve_framerate(speedup, framerate)
     require_config_exists(maze_bots_path, rl_config, "--rl-config")
     require_config_exists(maze_bots_path, layout_config, "--layout-config")
 
