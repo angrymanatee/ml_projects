@@ -1,7 +1,7 @@
 # Maze Chase — Runner vs. Defender Design
 
 **Date:** 2026-12-25
-**Status:** Approved by Seth 2026-12-25
+**Status:** Approved by Seth 2026-12-25; five changes approved 2026-12-26 (see below)
 **Repos:** game in `~/GodotProjects/maze_bots`; training in `MLProjects`
 **Companion:** [`docs/rl_learning_path.md`](../../rl_learning_path.md) (algorithm track in detail)
 
@@ -26,6 +26,16 @@ observability, art. Lane Defense is parked with its branch untouched.
 - A deathmatch where the goal barely matters.
 - A defender whose best strategy is standing on the goal.
 
+## Changes approved for M2 (2026-12-26)
+
+1. Both the `self` and `opponent` observations include a respawn countdown. Without it neither side
+   can tell a respawn 2.9 s away from one 0.1 s away.
+2. Runner and defender physically block each other, so a defender can hold a gap.
+3. Walls stop melee as well as shots.
+4. A chase that runs out of time ends as `Defended`, not `TimedOut`, because it is a real loss for
+   the runner rather than a truncation.
+5. Scripted defenders pick a new command every 8 physics ticks, the same reaction time as a policy.
+
 ## Approaches considered
 
 | | What | Tradeoff |
@@ -48,7 +58,8 @@ A was chosen because the time goes into RL. C remains the fallback if Godot is t
 - Runner death is permanent for the round.
 - The defender respawns away from both the goal and the runner **(C)**, at a point drawn from the
   episode seed.
-- Shots are blocked by walls **(C)**, so cover matters.
+- Shots and melee are blocked by walls **(C)**, so cover matters.
+- Players block each other.
 - No friendly fire **(C)**.
 
 **Starting numbers (C)** — all read from a config file, none hard-coded:
@@ -100,8 +111,8 @@ Python wrapper's single observation space valid.
 |---|---|
 | `rays` | 16 rays × world / enemy / trap (unchanged; enemy stays zero) |
 | `goalbearing` | cos, sin, log(1 + range) (unchanged) |
-| `self` | health, ammo and cooldown fractions, alive, time-left fraction |
-| `opponent` | cos, sin, log(1 + range), relative velocity, relative facing, health fraction, alive |
+| `self` | health, ammo and cooldown fractions, alive, time-left fraction, respawn countdown |
+| `opponent` | cos, sin, log(1 + range), relative velocity, relative facing, health fraction, alive, respawn countdown |
 
 - Opponents get their own sensor because 16 rays are 22.5° apart: at 5 m that leaves gaps of
   about 2 m, and a player is 0.5 m wide.

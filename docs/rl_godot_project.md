@@ -379,6 +379,58 @@ uv run python -m rl_godot.simple_ppo_train \
 
 Then run `evaluate_model` as above with its default seed, 8 envs and 40 episodes per env.
 
+## Maze chase: runner vs. defender
+
+The `Chase` map is a 1v1 game: the runner tries to reach the goal and the defender tries to stop
+it. Rules and balance numbers are in `maze_bots/configs/chase.cfg`. The design is in
+[`docs/superpowers/specs/2026-12-25-maze-chase-design.md`](superpowers/specs/2026-12-25-maze-chase-design.md).
+
+To play the runner yourself, from a maze_bots checkout:
+
+```bash
+scripts/play_chase.sh chaser
+```
+
+`guard` is the other scripted defender. `--runner=manual|rl|idle` and
+`--defender=chaser|guard|rl|idle` choose who controls each side; with a Python client attached both
+default to `rl`. An unknown name stops the game.
+
+**Agents.** Two per process, always in the order `runner`, `defender`, which are also their policy
+names. Both have the same shapes:
+
+| Key | Values |
+|---|---|
+| `rays` (48), `goalbearing` (3) | as on the solo maps |
+| `self` (6) | health, ammo, cooldown, alive, time left, respawn countdown; all in [0, 1] |
+| `opponent` (10) | cos, sin, log(1 + range); relative velocity (forward, right) ÷ 5 m/s; facing (cos, sin); health; alive; respawn countdown |
+
+Actions are `movement` (2) and `rotation` (1), both continuous, plus `attack` (discrete, 0 or 1).
+SB3 can't mix the two kinds, so it can't train on this map. The solo maps have no `attack` action.
+
+**Things a trainer has to handle:**
+
+- Rewards sum to zero at every step: ±10 for the round, plus distance shaping on the runner's
+  distance to the goal, negated for the defender. The shaping's gamma is 0.99, from `rl_config.cfg`,
+  and must equal the trainer's.
+- Outcomes are `Won`, `Died` and `Defended`. None is a truncation, so never bootstrap them.
+- A dead defender keeps sending observations with `self` alive = 0. Its actions do nothing, so
+  leave those steps out of the policy loss.
+- While the opponent is dead, `opponent` is all zero except the respawn countdown.
+
+### `rl_godot/chase_check.py`
+
+Plays both roles with a simple heuristic and checks the agents, shapes, rewards and outcomes at
+every step:
+
+```bash
+uv run python -m rl_godot.chase_check \
+  --env-path /Users/sauron/GodotProjects/maze_bots/build/macos/MazeBots
+```
+
+Eight processes manage about 2,000 decisions/s with this heuristic and no learning.
+`--compare-real-time` instead checks that fast and real-time play give the same rounds; they were
+identical over 400 decisions.
+
 ## `rl_godot/play_model.py`
 
 Loads a trained policy and runs it against a **visible** Godot window, so you can watch what it
