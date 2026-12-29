@@ -352,7 +352,7 @@ over-count short, mostly winning episodes.
 The bar for a from-scratch PPO. Recorded 2026-12-25 in MLflow experiment `GodotMazeBots_Baseline`:
 200k steps per seed, SB3 default hyperparameters apart from `--n-steps`, and 320 held-out episodes
 per seed on the same layouts. MLProjects `8efd530`, maze_bots `8870ccc`, step penalty 0.1.
-Retraining seed 0 on maze_bots `9aaa5c9` gave identical metrics.
+Retraining seed 0 on maze_bots `9aaa5c9` and `6d0aa22` (after the chase was added) gave identical metrics.
 
 | Seed | Success | Death | Timeout | Mean return | Decisions per win |
 |---|---|---|---|---|---|
@@ -427,7 +427,7 @@ uv run python -m rl_godot.chase_check \
   --env-path /Users/sauron/GodotProjects/maze_bots/build/macos/MazeBots
 ```
 
-Eight processes manage about 2,000 decisions/s with this heuristic and no learning.
+Eight processes manage about 1,600–2,000 decisions/s with this heuristic and no learning.
 `--compare-real-time` instead checks that fast and real-time play give the same rounds; they were
 identical over 400 decisions.
 
