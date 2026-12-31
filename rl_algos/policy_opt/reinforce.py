@@ -88,6 +88,7 @@ class EpisodeResult:
     rewards: Tensor  # (T,)
     final_state: Tensor  # (1, obs_dim), state after the last action
     end_state: EndState
+    policy_log_probs: Tensor  # (T,), under the policy that sampled the actions
     weights: Tensor = field(default_factory=lambda: torch.empty(0))  # (T,)
 
 
@@ -103,17 +104,22 @@ def sample_episode(env: gym.Env, policy: Policy) -> EpisodeResult:
     states = []
     actions = []
     rewards = []
+    policy_log_probs = []
 
     done = False
     state, _ = env.reset()
     terminated = False
     while not done:
-        action = policy.sample_action(states_to_tensor([state])).item()
+        cur_policy = policy.get_policy(states_to_tensor([state]))
+        action_tensor = cur_policy.sample()
+        policy_log_prob = cur_policy.log_prob(action_tensor)
+        action = action_tensor.item()
         next_state, reward, terminated, truncated, _ = env.step(action)
 
         states.append(state)
         actions.append(action)
         rewards.append(float(reward))
+        policy_log_probs.append(policy_log_prob.item())
 
         state = next_state
         done = terminated or truncated
@@ -124,6 +130,7 @@ def sample_episode(env: gym.Env, policy: Policy) -> EpisodeResult:
         rewards=torch.tensor(rewards),
         final_state=states_to_tensor([state]),
         end_state=EndState.Terminated if terminated else EndState.Truncated,
+        policy_log_probs=torch.tensor(policy_log_probs),
     )
 
 
@@ -242,11 +249,39 @@ class GAETrainer(ValueNetworkTrainer):
         return sum_future_discount(td_errors, self.discount * self.gae_lambda)
 
 
-def compute_loss(results: list[EpisodeResult], policy: Policy) -> Tensor:
+def compute_loss(
+    results: list[EpisodeResult],
+    policy: Policy,
+    use_ppo_loss: bool = False,
+    ppo_epsilon: float = 0.0,
+) -> Tensor:
+    if use_ppo_loss:
+        return compute_ppo_loss(results, policy, ppo_epsilon)
+    else:
+        return compute_simple_loss(results, policy)
+
+
+def compute_simple_loss(results: list[EpisodeResult], policy: Policy) -> Tensor:
     states = torch.cat([result.states for result in results])
     actions = torch.cat([result.actions for result in results])
     weights = torch.cat([result.weights for result in results])
     return -(policy.get_policy(states).log_prob(actions) * weights).mean()
+
+
+def compute_ppo_loss(
+    results: list[EpisodeResult], policy: Policy, epsilon: float = 0.0
+) -> Tensor:
+    states = torch.cat([result.states for result in results])
+    actions = torch.cat([result.actions for result in results])
+    weights = torch.cat([result.weights for result in results])
+
+    orig_policy_log_probs = torch.cat([result.policy_log_probs for result in results])
+    cur_policy_log_probs = policy.get_policy(states).log_prob(actions)
+    importance = torch.exp(cur_policy_log_probs - orig_policy_log_probs)
+    clipped_importance = torch.clamp(importance, 1.0 - epsilon, 1.0 + epsilon)
+    clipped_weights = torch.minimum(importance * weights, clipped_importance * weights)
+
+    return -clipped_weights.mean()
 
 
 # ---------------------------------------------------------------- Evaluation
@@ -266,6 +301,31 @@ def evaluate_baseline(
     return {
         "baseline/loss": residuals.square().mean().item(),
         "baseline/explained_variance": (1 - residuals.var() / targets.var()).item(),
+    }
+
+
+@torch.no_grad
+def evaluate_ppo_update(
+    episode_results: list[EpisodeResult], policy: Policy, epsilon: float
+) -> dict[str, float]:
+    """Measure how far `policy` has moved from the one that sampled the episodes.
+
+    With importance weights w = pi / pi_old:
+        approx_kl: mean of w - 1 - log(w), estimating KL(pi_old || pi).
+        clip_fraction: share of steps with w outside 1 +- epsilon.
+        ess_fraction: effective sample size over batch size; 1 if all weights are equal.
+    """
+    states = torch.cat([result.states for result in episode_results])
+    actions = torch.cat([result.actions for result in episode_results])
+    old_log_probs = torch.cat([result.policy_log_probs for result in episode_results])
+    log_importance = policy.get_policy(states).log_prob(actions) - old_log_probs
+    importance = log_importance.exp()
+    return {
+        "ppo/approx_kl": (importance - 1 - log_importance).mean().item(),
+        "ppo/clip_fraction": ((importance - 1).abs() > epsilon).float().mean().item(),
+        "ppo/ess_fraction": (
+            importance.mean().square() / importance.square().mean()
+        ).item(),
     }
 
 
@@ -321,6 +381,16 @@ class ReinforceConfig:
     n_baseline_updates: int = 1  # gradient steps per batch
     log_every: int = 10  # batches
     gae_lambda: float = 0.95
+    use_ppo: bool = False
+    n_policy_epochs: int = 1
+    ppo_epsilon: float = 0.2
+
+    def __post_init__(self) -> None:
+        if self.n_policy_epochs > 1 and not self.use_ppo:
+            raise ValueError(
+                "n_policy_epochs > 1 needs use_ppo: the plain loss is only valid for "
+                "the policy that sampled the batch"
+            )
 
 
 Evaluator = Callable[[MLPPolicy, MLPBaseline], dict[str, float]]
@@ -367,11 +437,12 @@ def train(
                 gae_lambda=config.gae_lambda,
             )
 
+    algorithm = "PPO" if config.use_ppo else "REINFORCE"
     with mlflow.start_run(
-        run_name=f"REINFORCE-{config.algorithm_type:s}-seed{seed}",
+        run_name=f"{algorithm}-{config.algorithm_type:s}-seed{seed}",
         tags={"git_branch": get_branch(), "git_sha": get_sha()},
     ):
-        mlflow.log_params({"algorithm": "REINFORCE", "seed": seed, **asdict(config)})
+        mlflow.log_params({"algorithm": algorithm, "seed": seed, **asdict(config)})
         n_steps = 0
         batch_i = 0
         while n_steps < config.n_total_steps:
@@ -388,10 +459,16 @@ def train(
                     episode_results, config.n_baseline_updates
                 )
 
-            optimizer.zero_grad()
-            loss = compute_loss(episode_results, policy)
-            loss.backward()
-            optimizer.step()
+            for _ in range(config.n_policy_epochs):
+                optimizer.zero_grad()
+                loss = compute_loss(
+                    episode_results,
+                    policy,
+                    use_ppo_loss=config.use_ppo,
+                    ppo_epsilon=config.ppo_epsilon,
+                )
+                loss.backward()
+                optimizer.step()
 
             if batch_i % config.log_every == 0:
                 returns = [result.rewards.sum().item() for result in episode_results]
@@ -405,6 +482,13 @@ def train(
                                 baseline_network, episode_results, baseline_targets
                             )
                             if baseline_targets is not None
+                            else {}
+                        ),
+                        **(
+                            evaluate_ppo_update(
+                                episode_results, policy, config.ppo_epsilon
+                            )
+                            if config.use_ppo
                             else {}
                         ),
                         **(evaluate(policy, baseline_network) if evaluate else {}),

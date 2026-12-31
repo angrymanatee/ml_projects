@@ -2,6 +2,7 @@
 
 from contextlib import nullcontext
 from typing import Any
+from unittest.mock import Mock
 
 import gymnasium as gym
 import mlflow
@@ -10,6 +11,7 @@ import pytest
 import torch
 from torch import Tensor, nn
 
+from rl_algos.policy_opt import reinforce
 from rl_algos.policy_opt.reinforce import (
     A2CTD0Trainer,
     AlgorithmType,
@@ -22,8 +24,11 @@ from rl_algos.policy_opt.reinforce import (
     MLPPolicy,
     ReinforceConfig,
     compute_loss,
+    compute_ppo_loss,
+    compute_simple_loss,
     evaluate_baseline,
     evaluate_greedy,
+    evaluate_ppo_update,
     get_td_errors,
     sample_batch,
     sample_episode,
@@ -82,7 +87,33 @@ def make_episode(
         rewards=torch.arange(1.0, len(states) + 1),
         final_state=torch.tensor([[5.0]]),
         end_state=end_state,
+        policy_log_probs=torch.zeros(len(states)),
     )
+
+
+def make_constant_policy(logits: Tensor) -> tuple[MLPPolicy, nn.Linear]:
+    """Policy that ignores the state, and the layer whose bias holds its logits."""
+    policy = MLPPolicy(0, 0, len(logits))
+    policy(torch.zeros(1, 1))
+    output = policy.network.output
+    assert isinstance(output, nn.Linear)
+    nn.init.zeros_(output.weight)
+    output.bias.data = logits
+    return policy, output
+
+
+def make_ppo_episode(
+    importance: list[float],
+) -> tuple[EpisodeResult, MLPPolicy, Tensor]:
+    """Episode and policy with the given importance weights, and the policy's bias.
+
+    Every action is 1, which the policy takes with probability 3/4.
+    """
+    policy, output = make_constant_policy(torch.tensor([1.0, 3.0]).log())
+    episode = make_episode(EndState.Terminated, states=(0.0,) * len(importance))
+    episode.actions = torch.ones(len(importance), dtype=torch.int64)
+    episode.policy_log_probs = (0.75 / torch.tensor(importance)).log()
+    return episode, policy, output.bias
 
 
 def end_value(end_state: EndState) -> float:
@@ -122,6 +153,15 @@ def test_sample_episode_aligns_each_step(end_state: EndState) -> None:
     assert set(result.actions.tolist()) == {0, 1}
     assert torch.equal(result.final_state, torch.tensor([[20.0]]))
     assert result.end_state == end_state
+
+
+def test_sample_episode_stores_the_sampling_policys_log_probs() -> None:
+    torch.manual_seed(0)
+    policy = MLPPolicy(1, 8, 2)
+    result = sample_episode(CountingEnv(20, EndState.Terminated), policy)
+    expected = policy.get_policy(result.states).log_prob(result.actions)
+    assert not result.policy_log_probs.requires_grad
+    torch.testing.assert_close(result.policy_log_probs, expected.detach())
 
 
 def test_sample_batch_stops_once_it_has_enough_steps() -> None:
@@ -247,12 +287,7 @@ def test_repeated_training_steps_reduce_the_loss() -> None:
 
 
 def test_compute_loss_is_the_negative_weighted_mean_log_prob() -> None:
-    policy = MLPPolicy(0, 0, 2)
-    policy(torch.zeros(1, 1))
-    output = policy.network.output
-    assert isinstance(output, nn.Linear)
-    nn.init.zeros_(output.weight)
-    output.bias.data = torch.tensor([1.0, 3.0]).log()  # P = 1/4, 3/4
+    policy, _ = make_constant_policy(torch.tensor([1.0, 3.0]).log())  # P = 1/4, 3/4
 
     first = make_episode(EndState.Terminated, states=(0.0, 1.0))
     first.actions = torch.tensor([0, 1])
@@ -266,7 +301,82 @@ def test_compute_loss_is_the_negative_weighted_mean_log_prob() -> None:
     torch.testing.assert_close(compute_loss([first, second], policy), expected)
 
 
+def test_ppo_gradient_equals_the_plain_one_before_any_update() -> None:
+    torch.manual_seed(0)
+    policy = MLPPolicy(1, 8, 2)
+    episode = sample_episode(CountingEnv(20, EndState.Terminated), policy)
+    episode.weights = torch.randn(20)
+    parameters = list(policy.parameters())
+    ppo = torch.autograd.grad(compute_ppo_loss([episode], policy, 0.2), parameters)
+    plain = torch.autograd.grad(compute_simple_loss([episode], policy), parameters)
+    for ppo_gradient, plain_gradient in zip(ppo, plain, strict=True):
+        torch.testing.assert_close(ppo_gradient, plain_gradient)
+
+
+def test_ppo_loss_clips_only_the_side_that_already_improved() -> None:
+    episode, policy, _ = make_ppo_episode([1.5, 0.5, 1.5, 0.5])
+    episode.weights = torch.tensor([2.0, 2.0, -2.0, -2.0])
+    # Clipped at 1.2, not clipped, not clipped, clipped at 0.8
+    expected = -torch.tensor([1.2 * 2, 0.5 * 2, 1.5 * -2, 0.8 * -2]).mean()
+    torch.testing.assert_close(compute_ppo_loss([episode], policy, 0.2), expected)
+
+
+@pytest.mark.parametrize(
+    ("importance", "advantage", "is_clipped"),
+    [
+        (1.5, 2.0, True),  # good action, already much more likely
+        (0.5, 2.0, False),  # good action, moved the wrong way
+        (0.5, -2.0, True),  # bad action, already much less likely
+        (1.5, -2.0, False),  # bad action, moved the wrong way
+        (1.1, 2.0, False),  # inside the clip range
+    ],
+)
+def test_ppo_gradient_vanishes_only_when_clipped(
+    importance: float, advantage: float, is_clipped: bool
+) -> None:
+    episode, policy, bias = make_ppo_episode([importance])
+    episode.weights = torch.tensor([advantage])
+    compute_ppo_loss([episode], policy, 0.2).backward()
+    # d log P(1) / d logits = (0, 1) - (1/4, 3/4)
+    expected = -importance * advantage * torch.tensor([-0.25, 0.25])
+    assert bias.grad is not None
+    torch.testing.assert_close(bias.grad, torch.zeros(2) if is_clipped else expected)
+
+
+def test_compute_loss_selects_the_loss() -> None:
+    episode, policy, _ = make_ppo_episode([1.5, 0.5])
+    episode.weights = torch.tensor([1.0, 3.0])
+    assert torch.equal(
+        compute_loss([episode], policy, use_ppo_loss=True, ppo_epsilon=0.2),
+        compute_ppo_loss([episode], policy, 0.2),
+    )
+    assert torch.equal(
+        compute_loss([episode], policy), compute_simple_loss([episode], policy)
+    )
+
+
 # ---------------------------------------------------------------- Evaluation
+
+
+def test_evaluate_ppo_update_matches_hand_computed_values() -> None:
+    importance = [1.1, 0.5, 1.5, 1.0]
+    episode, policy, _ = make_ppo_episode(importance)
+    metrics = evaluate_ppo_update([episode], policy, 0.2)
+    expected_kl = np.mean([w - 1 - np.log(w) for w in importance])
+    assert metrics["ppo/approx_kl"] == pytest.approx(expected_kl, abs=1e-6)
+    assert metrics["ppo/clip_fraction"] == pytest.approx(0.5)
+    # (sum w)^2 / (N sum w^2)
+    assert metrics["ppo/ess_fraction"] == pytest.approx(4.1**2 / (4 * 4.71))
+
+
+def test_evaluate_ppo_update_before_any_update() -> None:
+    torch.manual_seed(0)
+    policy = MLPPolicy(1, 8, 2)
+    episode = sample_episode(CountingEnv(20, EndState.Terminated), policy)
+    metrics = evaluate_ppo_update([episode], policy, 0.2)
+    assert metrics["ppo/approx_kl"] == pytest.approx(0, abs=1e-6)
+    assert metrics["ppo/clip_fraction"] == 0
+    assert metrics["ppo/ess_fraction"] == pytest.approx(1)
 
 
 def test_evaluate_baseline_scores_against_the_given_targets() -> None:
@@ -289,12 +399,7 @@ def test_evaluate_baseline_scores_against_the_given_targets() -> None:
 
 
 def test_evaluate_greedy_takes_the_most_likely_action() -> None:
-    policy = MLPPolicy(0, 0, 2)
-    policy(torch.zeros(1, 1))
-    output = policy.network.output
-    assert isinstance(output, nn.Linear)
-    nn.init.zeros_(output.weight)
-    output.bias.data = torch.tensor([0.0, 0.1])
+    policy, _ = make_constant_policy(torch.tensor([0.0, 0.1]))
     metrics = evaluate_greedy(CountingEnv(3, EndState.Truncated), policy, 5, seed=0)
     # Action 1 on every step: (0 + 1) + (1 + 1) + (2 + 1)
     assert metrics == {"eval/mean_episode_return": 6.0, "eval/min_episode_return": 6.0}
@@ -303,9 +408,28 @@ def test_evaluate_greedy_takes_the_most_likely_action() -> None:
 # ---------------------------------------------------------------- Training
 
 
+def test_config_rejects_repeated_epochs_without_ppo() -> None:
+    def make_config(use_ppo: bool) -> ReinforceConfig:
+        return ReinforceConfig(
+            n_total_steps=40,
+            n_steps_per_batch=10,
+            discount=DISCOUNT,
+            learning_rate=0.01,
+            n_layers=1,
+            n_layer_nodes=8,
+            use_ppo=use_ppo,
+            n_policy_epochs=2,
+        )
+
+    make_config(use_ppo=True)
+    with pytest.raises(ValueError, match="use_ppo"):
+        make_config(use_ppo=False)
+
+
+@pytest.mark.parametrize("use_ppo", [False, True])
 @pytest.mark.parametrize("algorithm_type", list(AlgorithmType))
 def test_train_runs_and_logs(
-    algorithm_type: AlgorithmType, monkeypatch: pytest.MonkeyPatch
+    algorithm_type: AlgorithmType, use_ppo: bool, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     logged: list[tuple[int, dict[str, float]]] = []
     monkeypatch.setattr(mlflow, "start_run", lambda **_: nullcontext())
@@ -313,6 +437,8 @@ def test_train_runs_and_logs(
     monkeypatch.setattr(
         mlflow, "log_metrics", lambda metrics, step: logged.append((step, metrics))
     )
+    ppo_loss = Mock(wraps=compute_ppo_loss)
+    monkeypatch.setattr(reinforce, "compute_ppo_loss", ppo_loss)
     config = ReinforceConfig(
         n_total_steps=40,
         n_steps_per_batch=10,
@@ -323,6 +449,8 @@ def test_train_runs_and_logs(
         algorithm_type=algorithm_type,
         n_baseline_updates=3,
         log_every=2,
+        use_ppo=use_ppo,
+        n_policy_epochs=3 if use_ppo else 1,
     )
     train(
         CountingEnv(5, EndState.Truncated),
@@ -331,9 +459,13 @@ def test_train_runs_and_logs(
         evaluate_final=lambda *_: {"eval/final": 1.0},
     )
 
+    assert ppo_loss.call_count == (4 * 3 if use_ppo else 0)  # batches * epochs
     assert [step for step, _ in logged] == [20, 40, 40]
     assert logged[-1][1] == {"eval/final": 1.0}
     has_baseline = algorithm_type != AlgorithmType.CostHistory
     for _, metrics in logged[:-1]:
         assert ("baseline/loss" in metrics) == has_baseline
+        assert ("ppo/approx_kl" in metrics) == use_ppo
+        # Zero would mean the epochs never moved the policy
+        assert not use_ppo or metrics["ppo/approx_kl"] > 0
         assert all(np.isfinite(value) for value in metrics.values())
