@@ -20,6 +20,7 @@ from rl_algos.policy_opt.reinforce import (
     GAETrainer,
     MLPBaseline,
     MLPPolicy,
+    ParallelSampler,
     ReinforceConfig,
     Steps,
     compute_loss,
@@ -31,6 +32,7 @@ from rl_algos.policy_opt.reinforce import (
     get_td_errors,
     sample_batch,
     sample_episode,
+    split_episodes,
     states_to_tensor,
     sum_future_discount,
     train,
@@ -173,6 +175,82 @@ def test_sample_batch_stops_once_it_has_enough_steps() -> None:
     env = CountingEnv(3, terminates=True)
     assert len(sample_batch(env, MLPPolicy(1, 8, 2), min_steps=6)) == 2
     assert len(sample_batch(env, MLPPolicy(1, 8, 2), min_steps=7)) == 3
+
+
+def make_vector_env(
+    episode_lengths: list[int], terminates: bool
+) -> gym.vector.VectorEnv:
+    return gym.vector.SyncVectorEnv(
+        [
+            lambda n_steps=n_steps: CountingEnv(n_steps, terminates)
+            for n_steps in episode_lengths
+        ]
+    )
+
+
+@TERMINATES
+def test_parallel_sampler_splits_and_resumes_episodes(terminates: bool) -> None:
+    torch.manual_seed(0)
+    sampler = ParallelSampler(make_vector_env([3, 5], terminates), seed=0)
+    policy = MLPPolicy(1, 8, 2)
+
+    # 4 steps per environment. Episodes of 3 steps: one full, then 1 step of the next.
+    # Episodes of 5 steps: 4 steps, unfinished.
+    first, first_returns = sampler.sample(policy, min_steps=7)
+    assert [episode.states.squeeze(-1).tolist() for episode in first] == [
+        [0, 1, 2],
+        [0],
+        [0, 1, 2, 3],
+    ]
+    second, second_returns = sampler.sample(policy, min_steps=8)
+    assert [episode.states.squeeze(-1).tolist() for episode in second] == [
+        [1, 2],
+        [0, 1],
+        [4],
+        [0, 1, 2],
+    ]
+
+    for episode in [*first, *second]:
+        # Holds on the last step too, where the environment has already reset
+        assert torch.equal(episode.next_states, episode.states + 1)
+        states = episode.states.squeeze(-1)
+        assert torch.equal(episode.rewards, states + episode.actions)
+        expected = policy.get_policy(episode.states).log_prob(episode.actions)
+        torch.testing.assert_close(episode.policy_log_probs, expected.detach())
+    is_finished = [True, False, False, True, False, True, False]
+    for episode, finished in zip([*first, *second], is_finished, strict=True):
+        assert not (episode.terminated | episode.truncated)[:-1].any()
+        assert episode.terminated[-1] == (finished and terminates)
+        assert episode.truncated[-1] == (finished and not terminates)
+
+    assert first_returns == [first[0].rewards.sum().item()]
+    # Returns include the steps taken in the previous batch
+    assert second_returns == [
+        (first[2].rewards.sum() + second[2].rewards.sum()).item(),
+        (first[1].rewards.sum() + second[0].rewards.sum()).item(),
+    ]
+
+
+def test_parallel_sampler_gives_every_environment_its_own_seed() -> None:
+    def start_states(seed: int) -> list[tuple[float, ...]]:
+        env = gym.vector.SyncVectorEnv([lambda: gym.make("CartPole-v1")] * 4)
+        return [tuple(state) for state in ParallelSampler(env, seed).states.tolist()]
+
+    assert len({*start_states(0), *start_states(1)}) == 8
+    assert start_states(0) == start_states(0)
+
+
+def test_split_episodes_bootstraps_a_rollout_that_was_cut_off() -> None:
+    steps = Steps.cat([make_episode(terminates=True), make_episode(terminates=False)])
+    steps.truncated[-1] = False  # the rollout ended, not the episode
+    finished, cut_off = split_episodes(steps)
+    network = make_value_network()
+    torch.testing.assert_close(
+        get_td_errors(network, finished, DISCOUNT), expected_td_errors(terminates=True)
+    )
+    torch.testing.assert_close(
+        get_td_errors(network, cut_off, DISCOUNT), expected_td_errors(terminates=False)
+    )
 
 
 # ---------------------------------------------------------------- Learning
@@ -551,3 +629,55 @@ def test_train_shuffles_steps_into_minibatches(
         # Each step's fields stay together
         assert torch.equal(epoch.rewards, states + epoch.actions)
     assert not torch.equal(first_epoch.states, second_epoch.states)
+
+
+def make_parallel_config(algorithm_type: AlgorithmType) -> ReinforceConfig:
+    return ReinforceConfig(
+        n_total_steps=40,
+        n_steps_per_batch=8,
+        discount=DISCOUNT,
+        learning_rate=0.01,
+        n_layers=1,
+        n_layer_nodes=8,
+        algorithm_type=algorithm_type,
+        log_every=1,
+        use_ppo=True,
+    )
+
+
+def test_train_with_parallel_environments(monkeypatch: pytest.MonkeyPatch) -> None:
+    logged: dict[int, dict[str, float]] = {}
+    params: dict[str, Any] = {}
+    monkeypatch.setattr(mlflow, "start_run", lambda **_: nullcontext())
+    monkeypatch.setattr(mlflow, "log_params", params.update)
+    monkeypatch.setattr(
+        mlflow, "log_metrics", lambda metrics, step: logged.update({step: metrics})
+    )
+    env = make_vector_env([10, 10], terminates=False)
+    train(env, make_parallel_config(AlgorithmType.A2C_GAE), seed=0)
+
+    assert params["n_envs"] == 2
+    # 4 steps per environment and batch, so episodes finish in batches 3 and 5
+    assert {
+        step: "rollout/ep_rew_mean" in metrics for step, metrics in logged.items()
+    } == {
+        8: False,
+        16: False,
+        24: True,
+        32: False,
+        40: True,
+    }
+    # The step counts add up to 45, plus 0 or 1 per step for the action
+    assert 45 <= logged[24]["rollout/ep_rew_mean"] <= 55
+
+
+@pytest.mark.parametrize(
+    "algorithm_type",
+    [AlgorithmType.CostHistory, AlgorithmType.Baseline, AlgorithmType.A2C],
+)
+def test_train_rejects_parallel_environments_without_gae(
+    algorithm_type: AlgorithmType,
+) -> None:
+    env = make_vector_env([5, 5], terminates=False)
+    with pytest.raises(ValueError, match="whole episodes"):
+        train(env, make_parallel_config(algorithm_type), seed=0)

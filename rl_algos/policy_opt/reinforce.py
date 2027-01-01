@@ -4,6 +4,8 @@ Observations may be scalars (state indices) or 1-D vectors; networks always see 
 as float tensors of shape (batch, obs_dim).
 """
 
+import itertools
+import math
 from collections import OrderedDict
 from collections.abc import Callable
 from dataclasses import asdict, dataclass
@@ -88,7 +90,7 @@ class Steps(TensorClass):
     weights: Tensor | None = None  # (T,), advantages; filled in after sampling
 
 
-def states_to_tensor(states: list[Any]) -> Tensor:
+def states_to_tensor(states: list[Any] | np.ndarray) -> Tensor:
     """Stack scalar or vector states into a float tensor of shape (N, obs_dim)."""
     return torch.as_tensor(np.asarray(states), dtype=torch.float32).reshape(
         len(states), -1
@@ -145,6 +147,80 @@ def sample_batch(env: gym.Env, policy: Policy, min_steps: int) -> list[Steps]:
     return episodes
 
 
+class ParallelSampler:
+    """Samples fixed-length rollouts from parallel environments.
+
+    The environments carry on from one batch to the next, so a long episode can span
+    several batches.
+    """
+
+    def __init__(self, env: gym.vector.VectorEnv, seed: int) -> None:
+        self.env = env
+        # Spaced out so that runs with neighboring seeds share no environment seeds
+        first_seed = seed * env.num_envs
+        self.states, _ = env.reset(
+            seed=[first_seed + env_i for env_i in range(env.num_envs)]
+        )
+        self.running_returns = np.zeros(env.num_envs)
+
+    @torch.no_grad
+    def sample(self, policy: Policy, min_steps: int) -> tuple[list[Steps], list[float]]:
+        """Take at least `min_steps` steps, split equally between the environments.
+
+        Returns:
+            One `Steps` per episode, or per part of one. A part cut off by the end of
+            the rollout is not `terminated`, so its value estimate is bootstrapped.
+            The undiscounted returns of the episodes that finished.
+        """
+        rollout = []
+        finished_returns = []
+        for _ in range(math.ceil(min_steps / self.env.num_envs)):
+            states = states_to_tensor(self.states)
+            cur_policy = policy.get_policy(states)
+            actions = cur_policy.sample()
+            self.states, rewards, terminated, truncated, infos = self.env.step(
+                actions.numpy()
+            )
+            done = terminated | truncated
+
+            # Finished environments have already reset, so `self.states` holds the
+            # first state of their next episode
+            next_states = states_to_tensor(self.states).clone()
+            for env_i in np.flatnonzero(done):
+                final_state = infos["final_observation"][env_i]
+                next_states[env_i] = states_to_tensor([final_state])[0]
+
+            rollout.append(
+                Steps(
+                    states=states,
+                    actions=actions,
+                    rewards=torch.as_tensor(rewards, dtype=torch.float32),
+                    next_states=next_states,
+                    terminated=torch.as_tensor(terminated),
+                    truncated=torch.as_tensor(truncated),
+                    policy_log_probs=cur_policy.log_prob(actions),
+                    batch_size=[self.env.num_envs],
+                )
+            )
+            self.running_returns += rewards
+            finished_returns.extend(self.running_returns[done].tolist())
+            self.running_returns[done] = 0.0
+
+        episodes = []
+        for env_steps in Steps.stack(rollout, dim=1):  # (n_envs, T)
+            episodes.extend(split_episodes(env_steps))
+        return episodes, finished_returns
+
+
+def split_episodes(steps: Steps) -> list[Steps]:
+    """Split one environment's consecutive steps after each finished episode."""
+    last_steps = (steps.terminated | steps.truncated).nonzero().squeeze(-1)
+    bounds = [0, *(last_steps + 1).tolist(), len(steps)]
+    return [
+        steps[start:end] for start, end in itertools.pairwise(bounds) if end > start
+    ]
+
+
 # ---------------------------------------------------------------- Learning
 
 
@@ -159,7 +235,7 @@ def sum_future_discount(rewards: Tensor, discount: float = 1) -> Tensor:
 
 
 def get_td_errors(network: nn.Module, episode: Steps, discount: float) -> Tensor:
-    """One-step TD errors for a single episode, with its steps in order."""
+    """One-step TD errors for consecutive steps of a single episode."""
     states = torch.cat([episode.states, episode.next_states[-1:]])
     values = network(states).squeeze(-1)
     next_values = values[1:] * ~episode.terminated
@@ -410,12 +486,27 @@ def train(
     """Train one seed in its own MLflow run, with environment steps as the x-axis.
 
     Args:
+        env: A vector environment is sampled in fixed-length rollouts, which cut
+            episodes off. Only A2C_GAE supports that; the others need full returns.
         evaluate: Extra metrics to log every `config.log_every` batches; keep it cheap.
         evaluate_final: Metrics to log once, for the final policy.
     """
     torch.manual_seed(seed)
-    env.reset(seed=seed)
-    n_actions = int(cast(gym.spaces.Discrete, env.action_space).n)
+    if isinstance(env, gym.vector.VectorEnv):
+        if config.algorithm_type != AlgorithmType.A2C_GAE:
+            raise ValueError(
+                f"{config.algorithm_type} needs whole episodes, which a vector "
+                "environment doesn't give; use A2C_GAE"
+            )
+        n_envs = env.num_envs
+        action_space = env.single_action_space
+        parallel_sampler = ParallelSampler(env, seed)
+    else:
+        n_envs = 1
+        action_space = env.action_space
+        parallel_sampler = None
+        env.reset(seed=seed)
+    n_actions = int(cast(gym.spaces.Discrete, action_space).n)
     policy = MLPPolicy(config.n_layers, config.n_layer_nodes, n_actions)
     optimizer = torch.optim.AdamW(policy.parameters(), lr=config.learning_rate)
     # Unused by CostHistory, which has no baseline to fit
@@ -446,11 +537,22 @@ def train(
         run_name=f"{algorithm}-{config.algorithm_type:s}-seed{seed}",
         tags={"git_branch": get_branch(), "git_sha": get_sha()},
     ):
-        mlflow.log_params({"algorithm": algorithm, "seed": seed, **asdict(config)})
+        mlflow.log_params(
+            {"algorithm": algorithm, "seed": seed, "n_envs": n_envs, **asdict(config)}
+        )
         n_steps = 0
         batch_i = 0
+        # Since the last log, because a short rollout may not finish any episode
+        finished_returns = []
         while n_steps < config.n_total_steps:
-            episodes = sample_batch(env, policy, config.n_steps_per_batch)
+            if parallel_sampler is not None:
+                episodes, returns = parallel_sampler.sample(
+                    policy, config.n_steps_per_batch
+                )
+            else:
+                episodes = sample_batch(env, policy, config.n_steps_per_batch)
+                returns = [episode.rewards.sum().item() for episode in episodes]
+            finished_returns.extend(returns)
             n_steps += sum(len(episode) for episode in episodes)
             batch_i += 1
 
@@ -485,11 +587,14 @@ def train(
                     optimizer.step()
 
             if batch_i % config.log_every == 0:
-                returns = [episode.rewards.sum().item() for episode in episodes]
                 assert steps.weights is not None
                 mlflow.log_metrics(
                     {
-                        "rollout/ep_rew_mean": float(np.mean(returns)),
+                        **(
+                            {"rollout/ep_rew_mean": float(np.mean(finished_returns))}
+                            if finished_returns
+                            else {}
+                        ),
                         "rollout/weight_std": steps.weights.std(correction=0).item(),
                         **(
                             evaluate_baseline(baseline_network, steps, baseline_targets)
@@ -505,6 +610,7 @@ def train(
                     },
                     step=n_steps,
                 )
+                finished_returns.clear()
         if evaluate_final:
             mlflow.log_metrics(evaluate_final(policy, baseline_network), step=n_steps)
     return policy
