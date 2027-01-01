@@ -27,6 +27,7 @@ dependencies = [
     "mlflow-export-import>=1.2.0",
     "tabulate>=0.10.0",
     "lightgbm>=4.7.0",
+    "tensordict>=0.16.2",
 ]
 
 [dependency-groups]

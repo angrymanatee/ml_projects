@@ -6,16 +6,18 @@ as float tensors of shape (batch, obs_dim).
 
 from collections import OrderedDict
 from collections.abc import Callable
-from dataclasses import asdict, dataclass, field
-from enum import IntEnum, StrEnum, auto
+from dataclasses import asdict, dataclass
+from enum import StrEnum, auto
 from typing import Any, Protocol, cast
 
 import gymnasium as gym
 import mlflow
 import numpy as np
 import torch
+from tensordict import TensorClass
 from torch import Tensor, nn
 from torch.distributions import Categorical, Distribution
+from torch.utils.data import DataLoader, Dataset
 
 from common.git import get_branch, get_sha
 
@@ -73,23 +75,17 @@ class MLPBaseline(nn.Module):
 # ---------------------------------------------------------------- Sampling
 
 
-class EndState(IntEnum):
-    Unknown = 0
-    Terminated = 1
-    Truncated = 2
-
-
-@dataclass(slots=True)
-class EpisodeResult:
-    """One episode of T steps; `weights` multiply the log-probs, filled in later."""
+class Steps(TensorClass):
+    """T environment steps. Indexing, splitting and `Steps.cat` act on every field."""
 
     states: Tensor  # (T, obs_dim)
     actions: Tensor  # (T,)
     rewards: Tensor  # (T,)
-    final_state: Tensor  # (1, obs_dim), state after the last action
-    end_state: EndState
+    next_states: Tensor  # (T, obs_dim)
+    terminated: Tensor  # (T,) bool
+    truncated: Tensor  # (T,) bool
     policy_log_probs: Tensor  # (T,), under the policy that sampled the actions
-    weights: Tensor = field(default_factory=lambda: torch.empty(0))  # (T,)
+    weights: Tensor | None = None  # (T,), advantages; filled in after sampling
 
 
 def states_to_tensor(states: list[Any]) -> Tensor:
@@ -100,15 +96,16 @@ def states_to_tensor(states: list[Any]) -> Tensor:
 
 
 @torch.no_grad
-def sample_episode(env: gym.Env, policy: Policy) -> EpisodeResult:
+def sample_episode(env: gym.Env, policy: Policy) -> Steps:
     states = []
     actions = []
     rewards = []
+    terminated_flags = []
+    truncated_flags = []
     policy_log_probs = []
 
     done = False
     state, _ = env.reset()
-    terminated = False
     while not done:
         cur_policy = policy.get_policy(states_to_tensor([state]))
         action_tensor = cur_policy.sample()
@@ -119,29 +116,33 @@ def sample_episode(env: gym.Env, policy: Policy) -> EpisodeResult:
         states.append(state)
         actions.append(action)
         rewards.append(float(reward))
+        terminated_flags.append(bool(terminated))
+        truncated_flags.append(bool(truncated))
         policy_log_probs.append(policy_log_prob.item())
 
         state = next_state
         done = terminated or truncated
 
-    return EpisodeResult(
+    return Steps(
         states=states_to_tensor(states),
         actions=torch.tensor(actions),
         rewards=torch.tensor(rewards),
-        final_state=states_to_tensor([state]),
-        end_state=EndState.Terminated if terminated else EndState.Truncated,
+        next_states=states_to_tensor([*states[1:], state]),
+        terminated=torch.tensor(terminated_flags),
+        truncated=torch.tensor(truncated_flags),
         policy_log_probs=torch.tensor(policy_log_probs),
+        batch_size=[len(states)],
     )
 
 
-def sample_batch(env: gym.Env, policy: Policy, min_steps: int) -> list[EpisodeResult]:
+def sample_batch(env: gym.Env, policy: Policy, min_steps: int) -> list[Steps]:
     """Sample whole episodes until they hold at least `min_steps` steps in total."""
-    results = []
+    episodes = []
     n_steps = 0
     while n_steps < min_steps:
-        results.append(sample_episode(env, policy))
-        n_steps += len(results[-1].rewards)
-    return results
+        episodes.append(sample_episode(env, policy))
+        n_steps += len(episodes[-1])
+    return episodes
 
 
 # ---------------------------------------------------------------- Learning
@@ -157,14 +158,12 @@ def sum_future_discount(rewards: Tensor, discount: float = 1) -> Tensor:
     return torch.tensor(output[::-1])
 
 
-def get_td_errors(
-    network: nn.Module, episode_result: EpisodeResult, discount: float
-) -> Tensor:
-    states = torch.cat([episode_result.states, episode_result.final_state])
+def get_td_errors(network: nn.Module, episode: Steps, discount: float) -> Tensor:
+    """One-step TD errors for a single episode, with its steps in order."""
+    states = torch.cat([episode.states, episode.next_states[-1:]])
     values = network(states).squeeze(-1)
-    if episode_result.end_state == EndState.Terminated:
-        values[-1] = 0.0
-    return episode_result.rewards + discount * values[1:] - values[:-1]
+    next_values = values[1:] * ~episode.terminated
+    return episode.rewards + discount * next_values - values[:-1]
 
 
 class ValueNetworkTrainer:
@@ -179,21 +178,17 @@ class ValueNetworkTrainer:
         self.optimizer = torch.optim.AdamW(self.network.parameters(), lr=learning_rate)
         self.loss_func = nn.MSELoss()
 
-    def _training_target(self, episode_result: EpisodeResult) -> Tensor:
-        return sum_future_discount(episode_result.rewards, self.discount)
+    def _training_target(self, episode: Steps) -> Tensor:
+        return sum_future_discount(episode.rewards, self.discount)
 
-    def step_training(
-        self, episode_results: list[EpisodeResult], n_steps: int = 1
-    ) -> Tensor:
+    def step_training(self, episodes: list[Steps], n_steps: int = 1) -> Tensor:
         """Take `n_steps` full-batch gradient steps on the same episodes.
 
         Returns the targets it fitted to, one per step. Recomputing them afterwards
         would give different values if they depend on the network.
         """
-        inputs = torch.cat([result.states for result in episode_results])
-        targets = torch.cat(
-            [self._training_target(result) for result in episode_results]
-        )
+        inputs = torch.cat([episode.states for episode in episodes])
+        targets = torch.cat([self._training_target(episode) for episode in episodes])
         for _ in range(n_steps):
             self.optimizer.zero_grad()
             loss = self.loss_func(self.network(inputs).squeeze(-1), targets)
@@ -202,7 +197,7 @@ class ValueNetworkTrainer:
         return targets
 
     @torch.no_grad
-    def get_advantage(self, episode_result: EpisodeResult) -> Tensor:
+    def get_advantage(self, episode: Steps) -> Tensor:
         raise NotImplementedError
 
 
@@ -210,25 +205,25 @@ class CostToGoTrainer:
     def __init__(self, discount: float):
         self.discount = discount
 
-    def get_advantage(self, episode_result: EpisodeResult) -> Tensor:
-        return sum_future_discount(episode_result.rewards, self.discount)
+    def get_advantage(self, episode: Steps) -> Tensor:
+        return sum_future_discount(episode.rewards, self.discount)
 
 
 class BaselineTrainer(ValueNetworkTrainer):
     @torch.no_grad
-    def get_advantage(self, episode_result: EpisodeResult) -> Tensor:
+    def get_advantage(self, episode: Steps) -> Tensor:
         """Return G_t - b(s_t) for each step."""
-        returns = sum_future_discount(episode_result.rewards, self.discount)
-        return returns - self.network(episode_result.states).squeeze(-1)
+        returns = sum_future_discount(episode.rewards, self.discount)
+        return returns - self.network(episode.states).squeeze(-1)
 
 
 class A2CTD0Trainer(ValueNetworkTrainer):
     """Fits a baseline network to discounted reward-to-go."""
 
     @torch.no_grad
-    def get_advantage(self, episode_result: EpisodeResult) -> Tensor:
+    def get_advantage(self, episode: Steps) -> Tensor:
         """TD errors for A2C Advantage function."""
-        return get_td_errors(self.network, episode_result, self.discount)
+        return get_td_errors(self.network, episode, self.discount)
 
 
 class GAETrainer(ValueNetworkTrainer):
@@ -237,48 +232,53 @@ class GAETrainer(ValueNetworkTrainer):
         self.gae_lambda = gae_lambda
 
     @torch.no_grad
-    def _training_target(self, episode_result: EpisodeResult) -> Tensor:
-        values = self.network(episode_result.states).squeeze(-1)
-        advantage = self.get_advantage(episode_result)
+    def _training_target(self, episode: Steps) -> Tensor:
+        values = self.network(episode.states).squeeze(-1)
+        advantage = self.get_advantage(episode)
         return advantage + values
 
     @torch.no_grad
-    def get_advantage(self, episode_result: EpisodeResult) -> Tensor:
+    def get_advantage(self, episode: Steps) -> Tensor:
         """TD errors for A2C Advantage function."""
-        td_errors = get_td_errors(self.network, episode_result, self.discount)
+        td_errors = get_td_errors(self.network, episode, self.discount)
         return sum_future_discount(td_errors, self.discount * self.gae_lambda)
 
 
 def compute_loss(
-    results: list[EpisodeResult],
+    steps: Steps,
     policy: Policy,
     use_ppo_loss: bool = False,
     ppo_epsilon: float = 0.0,
+    normalize_advantage: bool = False,
 ) -> Tensor:
     if use_ppo_loss:
-        return compute_ppo_loss(results, policy, ppo_epsilon)
+        return compute_ppo_loss(steps, policy, ppo_epsilon, normalize_advantage)
     else:
-        return compute_simple_loss(results, policy)
+        return compute_simple_loss(steps, policy)
 
 
-def compute_simple_loss(results: list[EpisodeResult], policy: Policy) -> Tensor:
-    states = torch.cat([result.states for result in results])
-    actions = torch.cat([result.actions for result in results])
-    weights = torch.cat([result.weights for result in results])
-    return -(policy.get_policy(states).log_prob(actions) * weights).mean()
+def compute_simple_loss(steps: Steps, policy: Policy) -> Tensor:
+    assert steps.weights is not None
+    log_probs = policy.get_policy(steps.states).log_prob(steps.actions)
+    return -(log_probs * steps.weights).mean()
 
 
 def compute_ppo_loss(
-    results: list[EpisodeResult], policy: Policy, epsilon: float = 0.0
+    steps: Steps,
+    policy: Policy,
+    epsilon: float = 0.0,
+    normalize_advantage: bool = False,
 ) -> Tensor:
-    states = torch.cat([result.states for result in results])
-    actions = torch.cat([result.actions for result in results])
-    weights = torch.cat([result.weights for result in results])
-
-    orig_policy_log_probs = torch.cat([result.policy_log_probs for result in results])
-    cur_policy_log_probs = policy.get_policy(states).log_prob(actions)
-    importance = torch.exp(cur_policy_log_probs - orig_policy_log_probs)
+    assert steps.weights is not None
+    cur_policy_log_probs = policy.get_policy(steps.states).log_prob(steps.actions)
+    importance = torch.exp(cur_policy_log_probs - steps.policy_log_probs)
     clipped_importance = torch.clamp(importance, 1.0 - epsilon, 1.0 + epsilon)
+
+    weights = steps.weights
+    if normalize_advantage:
+        # correction=0 because the last minibatch can be one step, where std() is NaN
+        std = weights.std(correction=0)
+        weights = (weights - weights.mean()) / (std + 1e-8)
     clipped_weights = torch.minimum(importance * weights, clipped_importance * weights)
 
     return -clipped_weights.mean()
@@ -289,15 +289,14 @@ def compute_ppo_loss(
 
 @torch.no_grad
 def evaluate_baseline(
-    baseline_network: nn.Module, episode_results: list[EpisodeResult], targets: Tensor
+    baseline_network: nn.Module, steps: Steps, targets: Tensor
 ) -> dict[str, float]:
     """Score the baseline on the targets it was fitted to.
 
     Explained variance is 1 for a perfect fit and 0 for one no better than a constant.
     It is unreliable when the targets barely vary; go by the loss then.
     """
-    states = torch.cat([result.states for result in episode_results])
-    residuals = targets - baseline_network(states).squeeze(-1)
+    residuals = targets - baseline_network(steps.states).squeeze(-1)
     return {
         "baseline/loss": residuals.square().mean().item(),
         "baseline/explained_variance": (1 - residuals.var() / targets.var()).item(),
@@ -306,19 +305,17 @@ def evaluate_baseline(
 
 @torch.no_grad
 def evaluate_ppo_update(
-    episode_results: list[EpisodeResult], policy: Policy, epsilon: float
+    steps: Steps, policy: Policy, epsilon: float
 ) -> dict[str, float]:
-    """Measure how far `policy` has moved from the one that sampled the episodes.
+    """Measure how far `policy` has moved from the one that sampled the steps.
 
     With importance weights w = pi / pi_old:
         approx_kl: mean of w - 1 - log(w), estimating KL(pi_old || pi).
         clip_fraction: share of steps with w outside 1 +- epsilon.
         ess_fraction: effective sample size over batch size; 1 if all weights are equal.
     """
-    states = torch.cat([result.states for result in episode_results])
-    actions = torch.cat([result.actions for result in episode_results])
-    old_log_probs = torch.cat([result.policy_log_probs for result in episode_results])
-    log_importance = policy.get_policy(states).log_prob(actions) - old_log_probs
+    log_probs = policy.get_policy(steps.states).log_prob(steps.actions)
+    log_importance = log_probs - steps.policy_log_probs
     importance = log_importance.exp()
     return {
         "ppo/approx_kl": (importance - 1 - log_importance).mean().item(),
@@ -384,13 +381,20 @@ class ReinforceConfig:
     use_ppo: bool = False
     n_policy_epochs: int = 1
     ppo_epsilon: float = 0.2
+    opt_minibatch_size: int | None = None  # steps; None for the full batch
+    normalize_advantage: bool = False  # per minibatch, in the PPO loss only
 
     def __post_init__(self) -> None:
-        if self.n_policy_epochs > 1 and not self.use_ppo:
+        has_repeated_updates = (
+            self.n_policy_epochs > 1 or self.opt_minibatch_size is not None
+        )
+        if has_repeated_updates and not self.use_ppo:
             raise ValueError(
-                "n_policy_epochs > 1 needs use_ppo: the plain loss is only valid for "
-                "the policy that sampled the batch"
+                "n_policy_epochs > 1 and opt_minibatch_size need use_ppo: the plain "
+                "loss is only valid for the policy that sampled the batch"
             )
+        if self.normalize_advantage and not self.use_ppo:
+            raise ValueError("normalize_advantage only applies with use_ppo")
 
 
 Evaluator = Callable[[MLPPolicy, MLPBaseline], dict[str, float]]
@@ -446,48 +450,54 @@ def train(
         n_steps = 0
         batch_i = 0
         while n_steps < config.n_total_steps:
-            episode_results = sample_batch(env, policy, config.n_steps_per_batch)
-            n_steps += sum(len(result.rewards) for result in episode_results)
+            episodes = sample_batch(env, policy, config.n_steps_per_batch)
+            n_steps += sum(len(episode) for episode in episodes)
             batch_i += 1
 
-            for result in episode_results:
-                result.weights = advantage_trainer.get_advantage(result)
+            for episode in episodes:
+                episode.weights = advantage_trainer.get_advantage(episode)
             # After the weights, so the baseline isn't fitted to the returns it scores
             baseline_targets = None
             if isinstance(advantage_trainer, ValueNetworkTrainer):
                 baseline_targets = advantage_trainer.step_training(
-                    episode_results, config.n_baseline_updates
+                    episodes, config.n_baseline_updates
                 )
 
+            steps = Steps.cat(episodes)
+            step_loader = DataLoader(
+                cast(Dataset[Steps], steps),  # has the same interface
+                batch_size=config.opt_minibatch_size or len(steps),
+                shuffle=True,
+                # Steps are fetched a whole minibatch at a time, already stacked
+                collate_fn=lambda minibatch: minibatch,
+            )
             for _ in range(config.n_policy_epochs):
-                optimizer.zero_grad()
-                loss = compute_loss(
-                    episode_results,
-                    policy,
-                    use_ppo_loss=config.use_ppo,
-                    ppo_epsilon=config.ppo_epsilon,
-                )
-                loss.backward()
-                optimizer.step()
+                for minibatch in step_loader:
+                    optimizer.zero_grad()
+                    loss = compute_loss(
+                        minibatch,
+                        policy,
+                        use_ppo_loss=config.use_ppo,
+                        ppo_epsilon=config.ppo_epsilon,
+                        normalize_advantage=config.normalize_advantage,
+                    )
+                    loss.backward()
+                    optimizer.step()
 
             if batch_i % config.log_every == 0:
-                returns = [result.rewards.sum().item() for result in episode_results]
-                weights = torch.cat([result.weights for result in episode_results])
+                returns = [episode.rewards.sum().item() for episode in episodes]
+                assert steps.weights is not None
                 mlflow.log_metrics(
                     {
                         "rollout/ep_rew_mean": float(np.mean(returns)),
-                        "rollout/weight_std": weights.std(correction=0).item(),
+                        "rollout/weight_std": steps.weights.std(correction=0).item(),
                         **(
-                            evaluate_baseline(
-                                baseline_network, episode_results, baseline_targets
-                            )
+                            evaluate_baseline(baseline_network, steps, baseline_targets)
                             if baseline_targets is not None
                             else {}
                         ),
                         **(
-                            evaluate_ppo_update(
-                                episode_results, policy, config.ppo_epsilon
-                            )
+                            evaluate_ppo_update(steps, policy, config.ppo_epsilon)
                             if config.use_ppo
                             else {}
                         ),
