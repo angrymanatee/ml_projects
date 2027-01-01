@@ -10,6 +10,7 @@ import numpy as np
 import pytest
 import torch
 from torch import Tensor, nn
+from torch.distributions import Categorical, Independent, Normal
 
 from rl_algos.policy_opt import reinforce
 from rl_algos.policy_opt.reinforce import (
@@ -18,8 +19,6 @@ from rl_algos.policy_opt.reinforce import (
     BaselineTrainer,
     CostToGoTrainer,
     GAETrainer,
-    MLPBaseline,
-    MLPPolicy,
     ParallelSampler,
     ReinforceConfig,
     Steps,
@@ -71,6 +70,25 @@ class CountingEnv(gym.Env):
         )
 
 
+class CategoricalPolicy(nn.Module):
+    """Uses the network's outputs as logits."""
+
+    def __init__(self, network: nn.Module) -> None:
+        super().__init__()
+        self.network = network
+
+    def get_policy(self, obs: Tensor) -> Categorical:
+        return Categorical(logits=self.network(obs))
+
+
+def make_network(n_outputs: int) -> nn.Sequential:
+    return nn.Sequential(nn.Linear(1, 8), nn.ReLU(), nn.Linear(8, n_outputs))
+
+
+def make_policy() -> CategoricalPolicy:
+    return CategoricalPolicy(make_network(2))
+
+
 def make_value_network() -> nn.Linear:
     """V(s) = 2s + 1."""
     network = nn.Linear(1, 1)
@@ -96,20 +114,17 @@ def make_episode(
     )
 
 
-def make_constant_policy(logits: Tensor) -> tuple[MLPPolicy, nn.Linear]:
+def make_constant_policy(logits: Tensor) -> tuple[CategoricalPolicy, nn.Linear]:
     """Policy that ignores the state, and the layer whose bias holds its logits."""
-    policy = MLPPolicy(0, 0, len(logits))
-    policy(torch.zeros(1, 1))
-    output = policy.network.output
-    assert isinstance(output, nn.Linear)
+    output = nn.Linear(1, len(logits))
     nn.init.zeros_(output.weight)
     output.bias.data = logits
-    return policy, output
+    return CategoricalPolicy(output), output
 
 
 def make_ppo_episode(
     importance: list[float],
-) -> tuple[Steps, MLPPolicy, Tensor]:
+) -> tuple[Steps, CategoricalPolicy, Tensor]:
     """Episode and policy with the given importance weights, and the policy's bias.
 
     Every action is 1, which the policy takes with probability 3/4.
@@ -152,7 +167,7 @@ def test_states_to_tensor_shape(states: list[Any], shape: tuple[int, int]) -> No
 @TERMINATES
 def test_sample_episode_aligns_each_step(terminates: bool) -> None:
     torch.manual_seed(0)
-    result = sample_episode(CountingEnv(20, terminates), MLPPolicy(1, 8, 2))
+    result = sample_episode(CountingEnv(20, terminates), make_policy())
     assert torch.equal(result.states, torch.arange(20.0).reshape(-1, 1))
     assert torch.equal(result.rewards, torch.arange(20.0) + result.actions)
     assert set(result.actions.tolist()) == {0, 1}
@@ -164,7 +179,7 @@ def test_sample_episode_aligns_each_step(terminates: bool) -> None:
 
 def test_sample_episode_stores_the_sampling_policys_log_probs() -> None:
     torch.manual_seed(0)
-    policy = MLPPolicy(1, 8, 2)
+    policy = make_policy()
     result = sample_episode(CountingEnv(20, terminates=True), policy)
     expected = policy.get_policy(result.states).log_prob(result.actions)
     assert not result.policy_log_probs.requires_grad
@@ -173,8 +188,8 @@ def test_sample_episode_stores_the_sampling_policys_log_probs() -> None:
 
 def test_sample_batch_stops_once_it_has_enough_steps() -> None:
     env = CountingEnv(3, terminates=True)
-    assert len(sample_batch(env, MLPPolicy(1, 8, 2), min_steps=6)) == 2
-    assert len(sample_batch(env, MLPPolicy(1, 8, 2), min_steps=7)) == 3
+    assert len(sample_batch(env, make_policy(), min_steps=6)) == 2
+    assert len(sample_batch(env, make_policy(), min_steps=7)) == 3
 
 
 def make_vector_env(
@@ -192,7 +207,7 @@ def make_vector_env(
 def test_parallel_sampler_splits_and_resumes_episodes(terminates: bool) -> None:
     torch.manual_seed(0)
     sampler = ParallelSampler(make_vector_env([3, 5], terminates), seed=0)
-    policy = MLPPolicy(1, 8, 2)
+    policy = make_policy()
 
     # 4 steps per environment. Episodes of 3 steps: one full, then 1 step of the next.
     # Episodes of 5 steps: 4 steps, unfinished.
@@ -359,7 +374,7 @@ def test_gae_training_holds_its_targets_fixed() -> None:
 
 def test_repeated_training_steps_reduce_the_loss() -> None:
     torch.manual_seed(0)
-    network = MLPBaseline(1, 16)
+    network = make_network(1)
     episodes = [make_episode(terminates=False), make_episode(terminates=True)]
     trainer = GAETrainer(network, DISCOUNT)
     targets = trainer.step_training(episodes, n_steps=1)
@@ -388,7 +403,7 @@ def test_compute_loss_is_the_negative_weighted_mean_log_prob() -> None:
 
 def test_ppo_gradient_equals_the_plain_one_before_any_update() -> None:
     torch.manual_seed(0)
-    policy = MLPPolicy(1, 8, 2)
+    policy = make_policy()
     episode = sample_episode(CountingEnv(20, terminates=True), policy)
     episode.weights = torch.randn(20)
     parameters = list(policy.parameters())
@@ -477,7 +492,7 @@ def test_evaluate_ppo_update_matches_hand_computed_values() -> None:
 
 def test_evaluate_ppo_update_before_any_update() -> None:
     torch.manual_seed(0)
-    policy = MLPPolicy(1, 8, 2)
+    policy = make_policy()
     episode = sample_episode(CountingEnv(20, terminates=True), policy)
     metrics = evaluate_ppo_update(episode, policy, 0.2)
     assert metrics["ppo/approx_kl"] == pytest.approx(0, abs=1e-6)
@@ -511,6 +526,23 @@ def test_evaluate_greedy_takes_the_most_likely_action() -> None:
     assert metrics == {"eval/mean_episode_return": 6.0, "eval/min_episode_return": 6.0}
 
 
+def test_evaluate_greedy_passes_continuous_actions_as_vectors() -> None:
+    class VectorActionEnv(CountingEnv):
+        def step(self, action: Any):
+            assert action.shape == (2,)
+            return super().step(int(action @ [1, 10]))
+
+    class ConstantGaussianPolicy(nn.Module):
+        def get_policy(self, obs: Tensor) -> Independent:
+            mean = torch.tensor([1.0, 2.0]).expand(len(obs), 2)
+            return Independent(Normal(mean, 5.0), 1)
+
+    env = VectorActionEnv(3, terminates=False)
+    metrics = evaluate_greedy(env, ConstantGaussianPolicy(), 2, seed=0)
+    # The mean on every step: (0 + 21) + (1 + 21) + (2 + 21)
+    assert metrics["eval/min_episode_return"] == 66.0
+
+
 # ---------------------------------------------------------------- Training
 
 
@@ -524,8 +556,6 @@ def test_config_rejects_repeated_updates_without_ppo(
             n_steps_per_batch=10,
             discount=DISCOUNT,
             learning_rate=0.01,
-            n_layers=1,
-            n_layer_nodes=8,
             use_ppo=use_ppo,
             n_policy_epochs=n_policy_epochs,
             opt_minibatch_size=opt_minibatch_size,
@@ -543,8 +573,6 @@ def test_config_rejects_normalization_without_ppo() -> None:
             n_steps_per_batch=10,
             discount=DISCOUNT,
             learning_rate=0.01,
-            n_layers=1,
-            n_layer_nodes=8,
             normalize_advantage=True,
         )
 
@@ -567,8 +595,6 @@ def test_train_runs_and_logs(
         n_steps_per_batch=10,
         discount=DISCOUNT,
         learning_rate=0.01,
-        n_layers=1,
-        n_layer_nodes=8,
         algorithm_type=algorithm_type,
         n_baseline_updates=3,
         log_every=2,
@@ -577,6 +603,8 @@ def test_train_runs_and_logs(
     )
     train(
         CountingEnv(5, terminates=False),
+        make_policy(),
+        make_network(1),
         config,
         seed=0,
         evaluate_final=lambda *_: {"eval/final": 1.0},
@@ -607,14 +635,18 @@ def test_train_shuffles_steps_into_minibatches(
         n_steps_per_batch=10,
         discount=DISCOUNT,
         learning_rate=0.01,
-        n_layers=1,
-        n_layer_nodes=8,
         use_ppo=True,
         n_policy_epochs=2,
         opt_minibatch_size=4,
         normalize_advantage=normalize_advantage,
     )
-    train(CountingEnv(10, terminates=False), config, seed=0)
+    train(
+        CountingEnv(10, terminates=False),
+        make_policy(),
+        make_network(1),
+        config,
+        seed=0,
+    )
 
     assert all(call.args[3] == normalize_advantage for call in ppo_loss.call_args_list)
     minibatches = [call.args[0] for call in ppo_loss.call_args_list]
@@ -637,8 +669,6 @@ def make_parallel_config(algorithm_type: AlgorithmType) -> ReinforceConfig:
         n_steps_per_batch=8,
         discount=DISCOUNT,
         learning_rate=0.01,
-        n_layers=1,
-        n_layer_nodes=8,
         algorithm_type=algorithm_type,
         log_every=1,
         use_ppo=True,
@@ -654,7 +684,8 @@ def test_train_with_parallel_environments(monkeypatch: pytest.MonkeyPatch) -> No
         mlflow, "log_metrics", lambda metrics, step: logged.update({step: metrics})
     )
     env = make_vector_env([10, 10], terminates=False)
-    train(env, make_parallel_config(AlgorithmType.A2C_GAE), seed=0)
+    config = make_parallel_config(AlgorithmType.A2C_GAE)
+    train(env, make_policy(), make_network(1), config, seed=0)
 
     assert params["n_envs"] == 2
     # 4 steps per environment and batch, so episodes finish in batches 3 and 5
@@ -679,5 +710,6 @@ def test_train_rejects_parallel_environments_without_gae(
     algorithm_type: AlgorithmType,
 ) -> None:
     env = make_vector_env([5, 5], terminates=False)
+    config = make_parallel_config(algorithm_type)
     with pytest.raises(ValueError, match="whole episodes"):
-        train(env, make_parallel_config(algorithm_type), seed=0)
+        train(env, make_policy(), make_network(1), config, seed=0)

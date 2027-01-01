@@ -1,13 +1,13 @@
-"""REINFORCE with an optional learned baseline, for discrete-action environments.
+"""REINFORCE with an optional learned baseline, A2C, GAE and PPO.
 
-Observations may be scalars (state indices) or 1-D vectors; networks always see them
-as float tensors of shape (batch, obs_dim).
+The caller supplies the networks: a `Policy`, and a baseline that maps observations to
+state values of shape (batch, 1). Observations may be scalars (state indices) or 1-D
+vectors; networks always see them as float tensors of shape (batch, obs_dim).
 """
 
 import itertools
 import math
-from collections import OrderedDict
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from dataclasses import asdict, dataclass
 from enum import StrEnum, auto
 from typing import Any, Protocol, cast
@@ -18,60 +18,24 @@ import numpy as np
 import torch
 from tensordict import TensorClass
 from torch import Tensor, nn
-from torch.distributions import Categorical, Distribution
+from torch.distributions import Distribution
 from torch.utils.data import DataLoader, Dataset
 
 from common.git import get_branch, get_sha
 
-# ---------------------------------------------------------------- Networks
+# ---------------------------------------------------------------- Policy
 
 
 class Policy(Protocol):
-    """Maps (batch, obs_dim) observations to a distribution over actions."""
+    """A network that maps (batch, obs_dim) observations to an action distribution.
+
+    `log_prob` of the distribution must give one number per observation, so wrap
+    multi-dimensional actions in `torch.distributions.Independent`. `evaluate_greedy`
+    also needs its `mode`.
+    """
 
     def get_policy(self, obs: Tensor) -> Distribution: ...
-    def sample_action(self, obs: Tensor) -> Tensor: ...
-
-
-def make_mlp(n_layers: int, n_layer_nodes: int, n_output: int) -> nn.Sequential:
-    """Build a ReLU MLP whose input size is set by the first batch it sees."""
-    network = []
-    for layer_i in range(n_layers):
-        network.append((f"layer{layer_i}", nn.LazyLinear(n_layer_nodes)))
-        network.append((f"activation{layer_i}", nn.ReLU()))
-    network.append(("output", nn.LazyLinear(n_output)))
-    return nn.Sequential(OrderedDict(network))
-
-
-class MLPPolicy(nn.Module):
-    """Categorical policy with MLP logits."""
-
-    def __init__(self, n_layers: int, n_layer_nodes: int, n_output: int) -> None:
-        super().__init__()
-        self.network = make_mlp(n_layers, n_layer_nodes, n_output)
-
-    def forward(self, input: Tensor) -> Tensor:
-        return self.network(input)
-
-    def get_policy(self, obs: Tensor) -> Categorical:
-        return Categorical(logits=self.forward(obs))
-
-    def sample_action(self, obs: Tensor) -> Tensor:
-        return self.get_policy(obs).sample()
-
-    def greedy_action(self, obs: Tensor) -> Tensor:
-        return self.forward(obs).argmax(dim=-1)
-
-
-class MLPBaseline(nn.Module):
-    """State-value estimate; returns shape (batch, 1)."""
-
-    def __init__(self, n_layers: int, n_layer_nodes: int) -> None:
-        super().__init__()
-        self.network = make_mlp(n_layers, n_layer_nodes, 1)
-
-    def forward(self, input: Tensor) -> Tensor:
-        return self.network(input)
+    def parameters(self) -> Iterator[nn.Parameter]: ...
 
 
 # ---------------------------------------------------------------- Sampling
@@ -404,11 +368,11 @@ def evaluate_ppo_update(
 
 @torch.no_grad
 def evaluate_greedy(
-    env: gym.Env, policy: MLPPolicy, n_episodes: int, seed: int
+    env: gym.Env, policy: Policy, n_episodes: int, seed: int
 ) -> dict[str, float]:
-    """Run the greedy policy without learning and summarize its undiscounted returns.
+    """Run the policy without learning and summarize its undiscounted returns.
 
-    Pass a seed not used in training, so the start states are held out.
+    Takes the most likely action (the distribution's mode) at every step. Pass a seed not used in training, so the start states are held out.
     """
     returns = []
     for episode_i in range(n_episodes):
@@ -416,7 +380,7 @@ def evaluate_greedy(
         episode_return = 0.0
         done = False
         while not done:
-            action = policy.greedy_action(states_to_tensor([state])).item()
+            action = policy.get_policy(states_to_tensor([state])).mode[0].numpy()
             state, reward, terminated, truncated, _ = env.step(action)
             episode_return += float(reward)
             done = terminated or truncated
@@ -445,12 +409,8 @@ class ReinforceConfig:
     n_steps_per_batch: int
     discount: float
     learning_rate: float
-    n_layers: int
-    n_layer_nodes: int
     algorithm_type: AlgorithmType = AlgorithmType.Baseline
     baseline_learning_rate: float = 0.01
-    n_baseline_layers: int = 1
-    n_baseline_layer_nodes: int = 32
     n_baseline_updates: int = 1  # gradient steps per batch
     log_every: int = 10  # batches
     gae_lambda: float = 0.95
@@ -473,21 +433,27 @@ class ReinforceConfig:
             raise ValueError("normalize_advantage only applies with use_ppo")
 
 
-Evaluator = Callable[[MLPPolicy, MLPBaseline], dict[str, float]]
+type Evaluator[PolicyT: Policy] = Callable[[PolicyT, nn.Module], dict[str, float]]
 
 
-def train(
+def train[PolicyT: Policy](
     env: gym.Env,
+    policy: PolicyT,
+    baseline_network: nn.Module,
     config: ReinforceConfig,
     seed: int,
-    evaluate: Evaluator | None = None,
-    evaluate_final: Evaluator | None = None,
-) -> MLPPolicy:
+    evaluate: Evaluator[PolicyT] | None = None,
+    evaluate_final: Evaluator[PolicyT] | None = None,
+) -> PolicyT:
     """Train one seed in its own MLflow run, with environment steps as the x-axis.
+
+    Trains both networks in place, so build new ones for each run. `seed` can't cover
+    weights that were initialized before the call: seed torch before building them.
 
     Args:
         env: A vector environment is sampled in fixed-length rollouts, which cut
             episodes off. Only A2C_GAE supports that; the others need full returns.
+        baseline_network: Unused by CostHistory, which has no baseline to fit.
         evaluate: Extra metrics to log every `config.log_every` batches; keep it cheap.
         evaluate_final: Metrics to log once, for the final policy.
     """
@@ -499,20 +465,12 @@ def train(
                 "environment doesn't give; use A2C_GAE"
             )
         n_envs = env.num_envs
-        action_space = env.single_action_space
         parallel_sampler = ParallelSampler(env, seed)
     else:
         n_envs = 1
-        action_space = env.action_space
         parallel_sampler = None
         env.reset(seed=seed)
-    n_actions = int(cast(gym.spaces.Discrete, action_space).n)
-    policy = MLPPolicy(config.n_layers, config.n_layer_nodes, n_actions)
     optimizer = torch.optim.AdamW(policy.parameters(), lr=config.learning_rate)
-    # Unused by CostHistory, which has no baseline to fit
-    baseline_network = MLPBaseline(
-        config.n_baseline_layers, config.n_baseline_layer_nodes
-    )
     match config.algorithm_type:
         case AlgorithmType.CostHistory:
             advantage_trainer = CostToGoTrainer(config.discount)
@@ -538,7 +496,14 @@ def train(
         tags={"git_branch": get_branch(), "git_sha": get_sha()},
     ):
         mlflow.log_params(
-            {"algorithm": algorithm, "seed": seed, "n_envs": n_envs, **asdict(config)}
+            {
+                "algorithm": algorithm,
+                "seed": seed,
+                "n_envs": n_envs,
+                "policy": str(policy),
+                "baseline_network": str(baseline_network),
+                **asdict(config),
+            }
         )
         n_steps = 0
         batch_i = 0
