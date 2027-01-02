@@ -6,7 +6,7 @@
 
 ## Status
 
-**Updated 2027-01-01. Stages 0–3 are done, and Stage 4 is half done. Next: PointNav.**
+**Updated 2027-01-01. Stages 0–4 are done. Next: Stage 5, PPO on maze_bots.**
 Update this section whenever a stage lands. The sections below are the original plan from
 2026-12-25, apart from notes marked *Update*.
 
@@ -17,8 +17,8 @@ Update this section whenever a stage lands. The sections below are the original 
 | 2. A2C + GAE | Done | CartPole 5/5 in 500k steps. GAE matches the double sum |
 | 3. PPO, categorical | Done | CartPole 500 on 5/5 in 200k steps |
 | 4a. PPO, Gaussian: Pendulum | Done | −153 to −200 on 5/5 in 300k steps |
-| **4b. PointNav, Dict obs** | **Next** | Seth writes the env |
-| 5. PPO on maze_bots | Not started | The §3 gates are done. SB3 baseline to match: 98.2 ± 0.7% held-out success (see [`rl_godot_project.md`](rl_godot_project.md)) |
+| 4b. PPO, Gaussian: PointNav | Done | 100% success on 5/5 in 100k steps, with mean returns within 0.03 of SB3's. Dict observations moved to Stage 5 |
+| **5. PPO on maze_bots** | **Next** | The §3 gates are done. SB3 baseline to match: 98.2 ± 0.7% held-out success (see [`rl_godot_project.md`](rl_godot_project.md)) |
 | 6. Self-play | Not started | |
 | A. DQN, B. SAC | Optional, not started | |
 
@@ -33,6 +33,9 @@ boilerplate when asked.
 - Vector envs work only with `A2C_GAE`, with or without PPO, because rollouts cut episodes short.
 - `sample_episode` (single env) is discrete-only. Use a vector env for continuous actions, with
   `gym.wrappers.ClipAction` so the unclipped sample is what gets stored.
+- `rl_algos/environments/point_nav.py` copies solo maze_bots' actions, goal observation, rewards and
+  speeds, without walls, traps or rays. If PPO passes there and fails on maze_bots, suspect the
+  environment or the adapter.
 - Tune on seeds 100–104. Seeds 0–4 are for the final result.
 
 **Learned along the way**

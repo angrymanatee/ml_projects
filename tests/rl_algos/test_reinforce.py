@@ -526,6 +526,22 @@ def test_evaluate_greedy_takes_the_most_likely_action() -> None:
     assert metrics == {"eval/mean_episode_return": 6.0, "eval/min_episode_return": 6.0}
 
 
+def test_evaluate_greedy_reports_the_success_rate() -> None:
+    class EveryOtherSucceedsEnv(CountingEnv):
+        n_episodes = 0
+
+        def step(self, action: int):
+            state, reward, terminated, truncated, info = super().step(action)
+            if terminated:
+                self.n_episodes += 1
+                info = {"is_success": self.n_episodes % 2 == 0}
+            return state, reward, terminated, truncated, info
+
+    policy, _ = make_constant_policy(torch.tensor([0.0, 0.1]))
+    env = EveryOtherSucceedsEnv(3, terminates=True)
+    assert evaluate_greedy(env, policy, 4, seed=0)["eval/success_rate"] == 0.5
+
+
 def test_evaluate_greedy_passes_continuous_actions_as_vectors() -> None:
     class VectorActionEnv(CountingEnv):
         def step(self, action: Any):

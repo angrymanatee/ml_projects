@@ -372,23 +372,32 @@ def evaluate_greedy(
 ) -> dict[str, float]:
     """Run the policy without learning and summarize its undiscounted returns.
 
-    Takes the most likely action (the distribution's mode) at every step. Pass a seed not used in training, so the start states are held out.
+    Takes the most likely action (the distribution's mode) at every step. Also gives the
+    success rate if the environment reports `is_success` as episodes end.
+
+    Pass a seed not used in training, so the start states are held out.
     """
     returns = []
+    successes = []
     for episode_i in range(n_episodes):
         state, _ = env.reset(seed=seed if episode_i == 0 else None)
         episode_return = 0.0
         done = False
         while not done:
             action = policy.get_policy(states_to_tensor([state])).mode[0].numpy()
-            state, reward, terminated, truncated, _ = env.step(action)
+            state, reward, terminated, truncated, info = env.step(action)
             episode_return += float(reward)
             done = terminated or truncated
+            if done and "is_success" in info:
+                successes.append(info["is_success"])
         returns.append(episode_return)
-    return {
+    metrics = {
         "eval/mean_episode_return": float(np.mean(returns)),
         "eval/min_episode_return": float(np.min(returns)),
     }
+    if successes:
+        metrics["eval/success_rate"] = float(np.mean(successes))
+    return metrics
 
 
 # ---------------------------------------------------------------- Training
