@@ -4,6 +4,48 @@
 > That design takes the defaults suggested in §8, self-play before DQN/SAC,
 > Claude makes the maze_bots fixes, step penalty 0.1, held-out success rate as the main metric.
 
+## Status
+
+**Updated 2027-01-01. Stages 0–3 are done, and Stage 4 is half done. Next: PointNav.**
+Update this section whenever a stage lands. The sections below are the original plan from
+2026-12-25, apart from notes marked *Update*.
+
+| Stage | Status | Result |
+|---|---|---|
+| 0. Tabular | Done | `rl_algos/tabular/`: TD(0) on FrozenLake; SARSA and Q-learning on CliffWalking. TD(0) came close to the exact values, but the 0.02 bar wasn't confirmed; moved on by choice |
+| 1. REINFORCE ± baseline | Done | MDP gradient within 3 s.e. of the exact one. CartPole 4/5 seeds, with and without the baseline |
+| 2. A2C + GAE | Done | CartPole 5/5 in 500k steps. GAE matches the double sum |
+| 3. PPO, categorical | Done | CartPole 500 on 5/5 in 200k steps |
+| 4a. PPO, Gaussian: Pendulum | Done | −153 to −200 on 5/5 in 300k steps |
+| **4b. PointNav, Dict obs** | **Next** | Seth writes the env |
+| 5. PPO on maze_bots | Not started | The §3 gates are done. SB3 baseline to match: 98.2 ± 0.7% held-out success (see [`rl_godot_project.md`](rl_godot_project.md)) |
+| 6. Self-play | Not started | |
+| A. DQN, B. SAC | Optional, not started | |
+
+**Working split:** Seth writes the algorithms. Claude reviews and debugs, and writes tests and
+boilerplate when asked.
+
+**How the code is set up** (stages 1–4)
+- `rl_algos/policy_opt/reinforce.py` holds sampling, advantages, losses, evaluation and `train`.
+  Each notebook defines its own policy and baseline networks and passes them in.
+- A policy only needs `get_policy(obs)`, returning a torch distribution whose `log_prob` is one
+  number per step (`Independent` for vector actions). `evaluate_greedy` also needs its `mode`.
+- Vector envs work only with `A2C_GAE`, with or without PPO, because rollouts cut episodes short.
+- `sample_episode` (single env) is discrete-only. Use a vector env for continuous actions, with
+  `gym.wrappers.ClipAction` so the unclipped sample is what gets stored.
+- Tune on seeds 100–104. Seeds 0–4 are for the final result.
+
+**Learned along the way**
+- Pendulum is sensitive to the policy learning rate: at 1e-3, some seeds learned and then
+  collapsed (KL up to 1.8). 3e-4 passed 5/5 tuning seeds. Tanh and ReLU did equally well.
+- Advantage normalization made no measurable difference on CartPole.
+- 8 parallel envs sample about 3.5× faster than one. `SyncVectorEnv` beats `AsyncVectorEnv` on
+  envs as cheap as CartPole.
+- `torchrl` doesn't resolve with Python 3.14 and `tensordict`. `pytorchrl` is an unrelated package.
+
+**Not built yet, and likely needed by Stage 5:** entropy bonus, gradient clipping, orthogonal
+initialization, learning-rate decay, observation normalization, Dict observations and checkpoints.
+
 ## Recommendation
 
 - **Spine: tabular → REINFORCE → A2C+GAE → PPO (discrete, then Gaussian) → PPO on maze_bots → self-play.** Each step changes one thing, and most of the code survives into PPO.
@@ -78,6 +120,9 @@ Pass rule: final greedy policy, 100 evaluation episodes per seed, on seeds not u
 
 ## 3. maze_bots: current state and gates
 
+> *Update 2027-01-01:* all five gates are done, so this section is history. Current behavior, the
+> SB3 baseline and how to reproduce it are in [`rl_godot_project.md`](rl_godot_project.md).
+
 ### What the runs show (verified in MLflow, `GodotMazeBots_PPO`)
 
 All runs: 32 envs, `n_steps` 64, MPS, SB3 defaults otherwise.
@@ -117,6 +162,9 @@ All runs: 32 envs, `n_steps` 64, MPS, SB3 defaults otherwise.
 Only PPO needs maze_bots. Stages 0–3 and DQN stay on toys; SAC may visit after gate 3.
 
 ## 4. Throughput
+
+> *Update 2027-01-01:* fixed. Training runs at about 1,500 steps/s with 8 envs on CPU, so the times
+> below are roughly 10× too long.
 
 **No dedicated benchmark is recorded**, but MLflow's timings are informative:
 
@@ -186,9 +234,12 @@ Only PPO needs maze_bots. Stages 0–3 and DQN stay on toys; SAC may visit after
 | CleanRL | none | 1.2.0 | No (<3.11). Read it as reference code; don't install |
 
 - torch is 2.16.0 here, not the 2.12 in CLAUDE.md. MuJoCo and Box2D are not installed, and this path doesn't need them.
-- SB3 2.4.0 requires NumPy <2 while the repo needs ≥2.4.6, so godot-rl's pin holds you at 2.3.2. **No new dependency is needed for stages 0–6.**
+- SB3 2.4.0 requires NumPy <2 while the repo needs ≥2.4.6, so godot-rl's pin holds you at 2.3.2. **No new dependency is needed for stages 0–6.** (*Update:* `tensordict` was added in Stage 3 by choice.)
 
 ## 8. Decisions for you
+
+> *Update 2027-01-01:* settled. Self-play comes before DQN/SAC, Claude made the maze_bots fixes, the
+> step penalty is 0.1, and held-out success rate is the main metric.
 
 1. **DQN/SAC branch:** do it, or go straight to self-play? I'd go to self-play and return if curious.
 2. **maze_bots gates 1, 3 and speedup need edits in both repos.** Do them yourself or delegate? They teach little RL, so I'd delegate.
