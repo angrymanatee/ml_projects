@@ -49,6 +49,28 @@ reach the goal on `GoStraightTrap` in 98% of held-out rounds.** Three phases so 
 - This repo's `rl_godot/` is the Python side of that TCP connection, plus (via `remote/`) the
   RunPod deployment that runs both halves on a pod.
 
+## Crypt batches
+
+`rl_godot/crypt_batch.py` scores generated Crypt levels, for the world tuner. It doesn't use
+`godot_rl`: `play_batch` writes level knobs and seeds to job files, starts several headless
+copies of maze_bots, and reads one result per run from the files they write. The formats are
+defined in maze_bots' `crypt/CryptJob.cs` and `crypt/CryptBatch.cs`, and the dataclasses here
+have to match them.
+
+- The same level, bot and run seed give the same result, whatever else is in the batch and
+  however many copies play it.
+- Calling `play_batch` again with the same jobs and folder plays only the missing runs.
+- Results from two versions of the game can't be mixed in one folder.
+
+Check the speed on random levels, aiming for at least 125 game-seconds per second:
+
+```bash
+uv run python -m rl_godot.crypt_batch --output-dir /tmp/crypt
+```
+
+On a 4-core cloud machine, 1,000 runs of 200 levels took 47 s with 4 copies, about 295
+game-seconds per second.
+
 ## Godot process lifecycle and cleanup
 
 `rl_godot/env_launch.py` launches the Godot binary with `start_new_session=True`
